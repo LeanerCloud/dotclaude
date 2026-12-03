@@ -37,6 +37,7 @@ Other skills are found from their descriptions; these fire on events, so they ar
 CodeRabbit review is pending; `multi-agent-comms` in a checkout another session may use;
 `systematic-debugging` before proposing a bug fix; `verification-before-completion` before saying
 done; `playwright-verify` after any web-app change; `rate-limit-retry` on any throttle;
+`agent-handover` when handing work to another agent or receiving it;
 `triage-labels` when creating an issue/PR in a repo using the rubric; `cristi-voice` for prose
 published under Cristian's or LeanerCloud's name; `coding-standards` when writing or reviewing code,
 on first visit to a project, and before launching a user-facing app; `conventions` for Go,
@@ -277,5 +278,6 @@ untriaged items, >5 PRs idle 7 days, or a stale P0. Label only items you create,
 
 ## Session handoff
 
-When ending or low on context, leave: **Done** (paths/commits), **In progress**, **Blocked**,
+When another agent takes over, follow `agent-handover`. Otherwise,
+when ending or low on context, leave: **Done** (paths/commits), **In progress**, **Blocked**,
 **Gotchas**, **Next steps**.
