@@ -20,6 +20,7 @@ trap 'pkill -P $$ sleep 2>/dev/null; true' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid
 export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+unset RECLAIM_AGENT RECLAIM_VERIFY_TIMEOUT
 
 cat > "$ROOT/bin/gh" <<'EOF'
 #!/bin/bash
@@ -54,6 +55,68 @@ for f in $files; do [ -f "$d/$f" ] && cat "$d/$f"; done | jq -s --arg h "$head" 
 EOF
 chmod +x "$ROOT/bin/gh"
 
+cat > "$ROOT/bin/claude" <<'EOF'
+#!/bin/bash
+d="${FAKE_AGENT_DIR:?}"
+printf 'claude %s\n' "$*" >> "$d/calls.log"
+if [ "${1:-}" = auth ] && [ "${2:-}" = status ]; then
+  [ -f "$d/claude_auth_fail" ] && { printf '{"loggedIn":false}\r\n'; exit 1; }
+  printf '{"loggedIn":true}\r\n'
+  exit 0
+fi
+cat > "$d/claude.prompt"
+if [ -x "$d/claude_hook" ]; then "$d/claude_hook"; fi
+if [ -f "$d/claude_sleep" ]; then sleep "$(cat "$d/claude_sleep")"; fi
+if [ -f "$d/claude_rate_limit" ]; then
+  echo "You've hit your 5-hour limit" >&2
+  exit 1
+fi
+if [ -f "$d/claude_fail" ]; then
+  echo "claude: simulated error" >&2
+  exit 1
+fi
+if [ -f "$d/claude_bad_json" ]; then
+  echo "not json"
+  exit 0
+fi
+act="$(cat "$d/claude_action" 2>/dev/null || echo reclaim)"
+rsn="$(cat "$d/claude_reason" 2>/dev/null || echo "verified merged and clean")"
+jq -nc --arg a "$act" --arg r "$rsn" '{is_error:false,subtype:"success",structured_output:{action:$a,reason:$r}}'
+EOF
+chmod +x "$ROOT/bin/claude"
+
+cat > "$ROOT/bin/agy" <<'EOF'
+#!/bin/bash
+d="${FAKE_AGENT_DIR:?}"
+printf 'agy %s\n' "$*" >> "$d/calls.log"
+if [ "${1:-}" = usage ] && [ "${2:-}" = --json ]; then
+  if [ -f "$d/agy_usage_fail" ]; then echo "agy usage error" >&2; exit 1; fi
+  if [ -f "$d/agy_usage_json" ]; then cat "$d/agy_usage_json"; exit 0; fi
+  cat <<'JSON'
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.5},{"window":"5h","remaining_fraction":0.6}]},{"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":1},{"window":"5h","remaining_fraction":1}]}]}}}
+JSON
+  exit 0
+fi
+if [ -x "$d/agy_hook" ]; then "$d/agy_hook"; fi
+if [ -f "$d/agy_sleep" ]; then sleep "$(cat "$d/agy_sleep")"; fi
+if [ -f "$d/agy_rate_limit" ]; then
+  echo "quota exceeded (429)" >&2
+  exit 1
+fi
+if [ -f "$d/agy_fail" ]; then
+  echo "agy: simulated error" >&2
+  exit 1
+fi
+if [ -f "$d/agy_bad_json" ]; then
+  echo "{broken"
+  exit 0
+fi
+act="$(cat "$d/agy_action" 2>/dev/null || echo reclaim)"
+rsn="$(cat "$d/agy_reason" 2>/dev/null || echo "verified merged and clean")"
+jq -nc --arg a "$act" --arg r "$rsn" '{status:"SUCCESS",structured_output:{action:$a,reason:$r}}'
+EOF
+chmod +x "$ROOT/bin/agy"
+
 SEQ=0
 EXTRA_PATH=
 CASE_FAILS=0
@@ -65,7 +128,7 @@ FAILED_NAMES=
 
 mkenv() { # name
   C="$ROOT/$1"
-  mkdir -p "$C"/{wt,plans,gh,builds,home,tmp}
+  mkdir -p "$C"/{wt,plans,gh,agent,builds,home,tmp}
   git init -q --bare -b main "$C/origin.git"
   git clone -q "$C/origin.git" "$C/main" 2>/dev/null
   git -C "$C/main" checkout -q -b main 2>/dev/null
@@ -150,7 +213,8 @@ wait "$DEAD_PID"
 
 run_s() { # args...
   OUT="$C/out.txt"
-  PATH="${EXTRA_PATH:+$EXTRA_PATH:}$ROOT/bin:$PATH" FAKE_GH_DIR="$C/gh" RECLAIM_PLANS_GLOB="$C/plans/*.md" \
+  env -u ANTHROPIC_API_KEY PATH="${EXTRA_PATH:+$EXTRA_PATH:}$ROOT/bin:$PATH" FAKE_GH_DIR="$C/gh" \
+    FAKE_AGENT_DIR="$C/agent" RECLAIM_PLANS_GLOB="$C/plans/*.md" \
     HOME="$C/home" TMPDIR="$C/tmp" /bin/bash "$SCRIPT" --repo "$C/main" "$@" > "$OUT" 2>&1
   RC=$?
 }
