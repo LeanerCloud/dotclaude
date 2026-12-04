@@ -1361,6 +1361,176 @@ c80_the_landing_branch_stays_protected_after_a_back_merge_pr() {
   [ -n "$(git -C "$C/origin.git" rev-parse -q --verify refs/heads/stable)" ] || bad "the remote landing branch was deleted"
 }
 
+a01_agent_reclaim_verdict_and_nonce_fenced_prompt() {
+  mkenv a01; merged_wt a
+  run_s --apply
+  a_out '^reclaimed a .*verified by claude: verified merged and clean'
+  a_wt a absent; a_local b-a absent; a_remote b-a absent
+  grep -q -- '--restricted --strict-mcp-config' "$C/agent/calls.log" || bad "claude missing read-only MCP hardening flags"
+  grep -qE '^<<<UNTRUSTED-[0-9a-f]+' "$C/agent/claude.prompt" || bad "prompt missing opening untrusted nonce fence"
+  grep -qE '^UNTRUSTED-[0-9a-f]+>>>$' "$C/agent/claude.prompt" || bad "prompt missing closing untrusted nonce fence"
+}
+a02_agent_keep_vetoes_deletion() {
+  mkenv a02; merged_wt a
+  echo keep > "$C/agent/claude_action"
+  echo "found notes worth keeping" > "$C/agent/claude_reason"
+  run_s --apply
+  a_out '^blocked a agent\(claude\) kept: found notes worth keeping'
+  a_wt a present; a_local b-a present; a_remote b-a present
+  ! grep -q '^agy ' "$C/agent/calls.log" || bad "valid keep verdict must not fall back to agy"
+}
+a03_agent_ask_vetoes_deletion() {
+  mkenv a03; merged_wt a
+  echo ask > "$C/agent/claude_action"
+  echo "confirm before removing" > "$C/agent/claude_reason"
+  run_s --apply
+  a_out '^ask a agent\(claude\): confirm before removing'
+  a_wt a present; a_local b-a present; a_remote b-a present
+  ! grep -q '^agy ' "$C/agent/calls.log" || bad "valid ask verdict must not fall back to agy"
+}
+a04_claude_rate_limit_falls_back_to_agy() {
+  mkenv a04; merged_wt a; merged_wt b
+  : > "$C/agent/claude_rate_limit"
+  run_s --apply
+  a_out '^reclaimed a .*verified by agy: verified merged and clean'
+  a_out '^reclaimed b .*verified by agy: verified merged and clean'
+  a_wt a absent; a_wt b absent
+  [ "$(grep -c '^claude -p ' "$C/agent/calls.log")" -eq 1 ] || bad "claude should be marked exhausted after first rate limit"
+  [ "$(grep -c '^agy usage --json$' "$C/agent/calls.log")" -eq 1 ] || bad "agy usage check should be cached once per run"
+  grep '^agy ' "$C/agent/calls.log" | grep -q -- '--mode plan --sandbox' || bad "agy missing read-only plan/sandbox flags"
+  grep '^agy ' "$C/agent/calls.log" | grep -q -- '--effort low' || bad "agy Gemini path should pass --effort low"
+  ! grep '^agy ' "$C/agent/calls.log" | grep -q -- '--model ' || bad "agy Gemini path should not force --model"
+}
+a05_agy_gemini_exhausted_uses_3p_model() {
+  mkenv a05; merged_wt a
+  : > "$C/agent/claude_auth_fail"
+  cat > "$C/agent/agy_usage_json" <<'JSON'
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.5},{"window":"5h","remaining_fraction":0}]},{"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":1},{"window":"5h","remaining_fraction":1}]}]}}}
+JSON
+  run_s --apply
+  a_out '^reclaimed a .*verified by agy:'
+  a_wt a absent
+  grep '^agy ' "$C/agent/calls.log" | grep -q -- '--model claude-sonnet-5-5-low' || bad "expected 3p fallback model when Gemini 5h is 0"
+  ! grep '^agy ' "$C/agent/calls.log" | grep -q -- '--effort ' || bad "agy 3p model path should not pass redundant --effort"
+}
+a06_agy_all_exhausted_and_claude_unavailable_fails_closed() {
+  mkenv a06; merged_wt a
+  : > "$C/agent/claude_auth_fail"
+  cat > "$C/agent/agy_usage_json" <<'JSON'
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0},{"window":"5h","remaining_fraction":0}]},{"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":0},{"window":"5h","remaining_fraction":0}]}]}}}
+JSON
+  run_s --apply
+  a_out '^blocked a agent verification unavailable \(claude unavailable; agy exhausted\)'
+  a_wt a present; a_local b-a present; a_remote b-a present
+}
+a07_agy_non_number_remaining_fraction_fails_closed() {
+  mkenv a07; merged_wt a
+  : > "$C/agent/claude_auth_fail"
+  cat > "$C/agent/agy_usage_json" <<'JSON'
+{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":"0"},{"window":"5h","remaining_fraction":"0"}]},{"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":"0"},{"window":"5h","remaining_fraction":"0"}]}]}}}
+JSON
+  run_s --apply
+  a_out '^blocked a agent verification unavailable \(claude unavailable; agy exhausted\)'
+  a_wt a present; a_local b-a present
+}
+a08_missing_both_binaries_fails_closed() {
+  mkenv a08; merged_wt a
+  mkdir -p "$C/noagent-bin"
+  ln -s "$ROOT/bin/gh" "$C/noagent-bin/gh"
+  local tool p
+  for tool in git jq lsof env awk sed grep tr cut head cat rm mkdir mktemp basename dirname od sleep pkill kill date uname readlink find wc mv bash sh; do
+    p="$(type -P "$tool" 2>/dev/null || true)"
+    [ -n "$p" ] && ln -s "$p" "$C/noagent-bin/$tool"
+  done
+  OUT="$C/out.txt"
+  env -u ANTHROPIC_API_KEY PATH="$C/noagent-bin" FAKE_GH_DIR="$C/gh" \
+    RECLAIM_PLANS_GLOB="$C/plans/*.md" HOME="$C/home" TMPDIR="$C/tmp" \
+    /bin/bash "$SCRIPT" --repo "$C/main" --apply > "$OUT" 2>&1
+  RC=$?
+  a_out '^blocked a agent verification unavailable \(claude unavailable; agy unavailable\)'
+  a_wt a present; a_local b-a present; a_remote b-a present
+}
+a09_pinned_agent_never_falls_back() {
+  mkenv a09; merged_wt a
+  : > "$C/agent/claude_rate_limit"
+  RECLAIM_AGENT=claude run_s --apply
+  a_out '^blocked a agent verification unavailable \(claude quota/auth error\)'
+  a_wt a present
+  ! grep -q '^agy ' "$C/agent/calls.log" || bad "RECLAIM_AGENT=claude must never fall back to agy"
+  rm -f "$C/agent/calls.log" "$C/agent/claude_rate_limit"
+  : > "$C/agent/agy_rate_limit"
+  RECLAIM_AGENT=agy run_s --apply
+  a_out '^blocked a agent verification unavailable \(agy quota/auth error\)'
+  a_wt a present
+  ! grep -q '^claude ' "$C/agent/calls.log" || bad "RECLAIM_AGENT=agy must never fall back to claude"
+}
+a10_malformed_json_and_timeout_fail_closed() {
+  mkenv a10; merged_wt a
+  : > "$C/agent/claude_bad_json"
+  RECLAIM_AGENT=claude run_s --apply
+  a_out '^blocked a agent verification unavailable \(claude failed \(exit 0\)\)'
+  a_wt a present
+  rm -f "$C/agent/claude_bad_json"
+  echo 5 > "$C/agent/claude_sleep"
+  RECLAIM_AGENT=claude RECLAIM_VERIFY_TIMEOUT=1 run_s --apply
+  a_out '^blocked a agent verification unavailable \(claude timed out after 1s\)'
+  a_wt a present; a_local b-a present
+}
+a11_toctou_dirty_file_and_head_switch_during_verification() {
+  mkenv a11; merged_wt a
+  printf '#!/bin/bash\necho late > "%s/late.txt"\n' "$C/wt/a" > "$C/agent/claude_hook"
+  chmod +x "$C/agent/claude_hook"
+  run_s --apply
+  a_out '^blocked a uncommitted or untracked changes'
+  a_wt a present; a_local b-a present
+  rm -f "$C/wt/a/late.txt"
+  printf '#!/bin/bash\ngit -C "%s" checkout -q --detach HEAD\n' "$C/wt/a" > "$C/agent/claude_hook"
+  chmod +x "$C/agent/claude_hook"
+  run_s --apply
+  a_out '^blocked a worktree HEAD changed during agent verification'
+  a_wt a present; a_local b-a present
+}
+a12_toctou_unverified_build_dir_not_deleted() {
+  mkenv a12; merged_wt a
+  local late_dir="$C/tmp/late-build"
+  write_plan a merged "$DEAD_PID" "$HOST" "$OLD" "build_dirs: [$late_dir]"
+  printf '#!/bin/bash\nmkdir -p "%s" && echo keep > "%s/data.txt"\n' "$late_dir" "$late_dir" > "$C/agent/claude_hook"
+  chmod +x "$C/agent/claude_hook"
+  run_s --apply
+  a_out '^reclaimed a .*refused build_dir .*\(does not exist\)'
+  a_no_out 'deleted build_dir'
+  [ -f "$late_dir/data.txt" ] || bad "unverified build_dir created during verification must not be deleted"
+}
+a13_deterministic_blocked_cannot_be_overridden() {
+  mkenv a13; merged_wt a
+  echo dirty > "$C/wt/a/untracked.txt"
+  run_s --apply
+  a_out '^blocked a uncommitted or untracked changes'
+  a_wt a present
+  [ ! -f "$C/agent/calls.log" ] || bad "agent must not be called when deterministic gate already blocked"
+}
+a14_report_mode_never_invokes_agents() {
+  mkenv a14; merged_wt a
+  run_s
+  a_out '^reclaimable a '
+  a_wt a present
+  [ ! -f "$C/agent/calls.log" ] || bad "report mode must not invoke claude or agy"
+}
+a15_local_branch_veto_and_invalid_env_aborts() {
+  mkenv a15; mkbranch a; add_merged b-a "$(tip a)"
+  echo keep > "$C/agent/claude_action"
+  echo "keep branch for audit" > "$C/agent/claude_reason"
+  run_s --apply --branch b-a
+  a_out '^blocked b-a agent\(claude\) kept: keep branch for audit'
+  a_local b-a present; a_remote b-a present
+  RECLAIM_AGENT=bogus run_s --apply
+  [ "$RC" -eq 3 ] || bad "invalid RECLAIM_AGENT expected exit 3, got $RC"
+  a_out '^abort: RECLAIM_AGENT'
+  RECLAIM_VERIFY_TIMEOUT=0 run_s --apply
+  [ "$RC" -eq 3 ] || bad "invalid RECLAIM_VERIFY_TIMEOUT expected exit 3, got $RC"
+  a_out '^abort: RECLAIM_VERIFY_TIMEOUT'
+}
+
 CASES="c01_merged_clean c02_squash_tip_not_in_main c02b_tip_behind_merged_head c03_dirty c04_ignored_env
 c04b_nested_build_output_allowed_nested_env_blocked c04e_node_modules_fixtures_and_more_secret_names c03b_local_branch_moves_before_delete c03c_branch_held_by_second_worktree c04c_tracked_build_dir_and_secret_names_blocked c04d_tracked_build_dir_with_ignored_output_blocked c04f_spaced_path_secret_blocked c04g_spaced_path_secret_names_blocked c04h_non_ascii_path_secret_blocked c04i_spaced_build_dir_harmless_output_reclaimed c04j_tab_and_newline_paths_no_misparse c04k_ignored_links_into_build_dirs c04l_ignored_link_secret_name c04m_link_to_root_blocked c05_plan_symlink_only c05b_plan_md_not_a_plan_symlink c06_extra_commits c07_fork_pr_same_name
 c08_remote_ahead c08b_remote_moves_before_push c09_open_pr_head c10_stacked_open_base c11_live_cwd_prefix_and_symlink c12_plan_liveness
@@ -1373,7 +1543,8 @@ c32_fork_third_party_owner c33_fork_null_head_repository c34_fork_without_local_
 c36_fork_match_beside_same_repo_row c37_fork_https_remote_uppercase_owner c38_fork_local_branch_without_worktree
 c39_fork_open_pr_same_head_name c40_fork_pr_head_not_fetchable c41_unknown_flag c42_gh_user_failure_aborts_only_with_flag c43_fork_remote_moves_before_push c44_fork_oids_bound_to_selected_repo c45_fork_base_bound_to_selected_repo
 d01_declared_on_default_reclaims d01b_last_line_without_newline d02_declared_only_on_branch_blocked d03_no_declaration_file_unchanged d04_stale_ref_refreshed d05_fetch_fails_means_no_declarations d05c_fetch_fails_and_ref_missing d05b_narrow_refspec_clone d06_symlink_blob_ignored d07_invalid_lines_skipped_with_warning d08_secret_name_still_blocks d09_declared_dir_blocks d10_declared_file_in_ignored_dir_blocks d11_no_prefix_suffix_or_depth_match d12_bracket_entry_matched_literally d13_declared_symlink_entry_blocks x1_quoted_name_declaration_rejected x2_quoted_dir_declaration_rejected x3_git_component_case_insensitive x4_plain_git_dir_declarable c46_path_with_tab_or_newline_blocked c47_build_dir_inside_bad_path_worktree_refused c48_main_path_with_tab_keeps_main_skip c49_locked_with_reason c50_bad_path_worktree_branch_not_local c51_branch_also_at_refused_path_blocked c52_refused_path_branch_match_is_exact
-c53_direct_commit_landing_reclaimed c54_fresh_branch_inside_base_not_reclaimed c55_direct_landing_with_extra_commit_kept c56_direct_landing_dirty_blocked c57_direct_landing_remote_ahead_kept c58_direct_landing_open_pr_protected c59_fresh_branch_fast_forwarded_not_reclaimed c60_fresh_branch_rebased_not_reclaimed c61_reset_dropped_unlanded_commit_kept c62_empty_reflog_not_reclaimed c63_direct_landing_after_rebase_reclaimed c64_direct_landing_fetch_failure_skips c65_reset_dropped_unlanded_merge_kept c66_whitespace_only_difference_kept c67_landing_on_the_branch_it_was_created_from_reclaimed c68_created_from_stable_but_not_landed_kept c69_created_from_stable_landed_only_on_default_kept c70_created_from_head_landed_on_stable_kept c71_pr_merged_into_the_branch_it_was_created_from_reclaimed c72_the_landing_branch_itself_is_protected c73_landing_branch_made_from_a_remote_ref_is_protected c74_created_from_a_local_only_branch_uses_the_default_branch c75_created_from_an_open_pr_head_is_not_reclaimed c76_created_from_a_merged_pr_head_is_not_reclaimed c77_pr_retargeted_to_the_default_branch_is_reclaimed c78_a_failed_pr_head_query_means_no_landing_branch c79_created_from_a_closed_unmerged_pr_head_is_not_reclaimed c80_the_landing_branch_stays_protected_after_a_back_merge_pr"
+c53_direct_commit_landing_reclaimed c54_fresh_branch_inside_base_not_reclaimed c55_direct_landing_with_extra_commit_kept c56_direct_landing_dirty_blocked c57_direct_landing_remote_ahead_kept c58_direct_landing_open_pr_protected c59_fresh_branch_fast_forwarded_not_reclaimed c60_fresh_branch_rebased_not_reclaimed c61_reset_dropped_unlanded_commit_kept c62_empty_reflog_not_reclaimed c63_direct_landing_after_rebase_reclaimed c64_direct_landing_fetch_failure_skips c65_reset_dropped_unlanded_merge_kept c66_whitespace_only_difference_kept c67_landing_on_the_branch_it_was_created_from_reclaimed c68_created_from_stable_but_not_landed_kept c69_created_from_stable_landed_only_on_default_kept c70_created_from_head_landed_on_stable_kept c71_pr_merged_into_the_branch_it_was_created_from_reclaimed c72_the_landing_branch_itself_is_protected c73_landing_branch_made_from_a_remote_ref_is_protected c74_created_from_a_local_only_branch_uses_the_default_branch c75_created_from_an_open_pr_head_is_not_reclaimed c76_created_from_a_merged_pr_head_is_not_reclaimed c77_pr_retargeted_to_the_default_branch_is_reclaimed c78_a_failed_pr_head_query_means_no_landing_branch c79_created_from_a_closed_unmerged_pr_head_is_not_reclaimed c80_the_landing_branch_stays_protected_after_a_back_merge_pr
+a01_agent_reclaim_verdict_and_nonce_fenced_prompt a02_agent_keep_vetoes_deletion a03_agent_ask_vetoes_deletion a04_claude_rate_limit_falls_back_to_agy a05_agy_gemini_exhausted_uses_3p_model a06_agy_all_exhausted_and_claude_unavailable_fails_closed a07_agy_non_number_remaining_fraction_fails_closed a08_missing_both_binaries_fails_closed a09_pinned_agent_never_falls_back a10_malformed_json_and_timeout_fail_closed a11_toctou_dirty_file_and_head_switch_during_verification a12_toctou_unverified_build_dir_not_deleted a13_deterministic_blocked_cannot_be_overridden a14_report_mode_never_invokes_agents a15_local_branch_veto_and_invalid_env_aborts"
 
 for t in $CASES; do
   if [ $# -gt 0 ]; then
