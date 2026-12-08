@@ -123,7 +123,7 @@ def load_handover_docs(handovers_dir: Path) -> dict[str, str]:
     return {k: v[1] for k, v in chosen.items()}
 
 
-def list_agy_conversations(page_size: int = 100, max_pages: int = 5) -> list[dict]:
+def list_agy_conversations(page_size: int = 40, max_pages: int = 5) -> list[dict]:
     """Fetch active conversations from Antigravity ConversationService."""
     addr, token = os.environ.get("ANTIGRAVITY_LS_ADDRESS", "").strip(), os.environ.get("ANTIGRAVITY_CSRF_TOKEN", "").strip()
     if not addr or not token:
@@ -136,7 +136,7 @@ def list_agy_conversations(page_size: int = 100, max_pages: int = 5) -> list[dic
         body = {"pageSize": page_size, "includeArchived": False, **({"pageToken": page_token} if page_token else {})}
         req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=15) as resp:
+            with urllib.request.urlopen(req, timeout=30) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
         except (urllib.error.URLError, http.client.HTTPException, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             print(f"warn: ConversationService unreachable: {exc}", file=sys.stderr)
@@ -145,6 +145,8 @@ def list_agy_conversations(page_size: int = 100, max_pages: int = 5) -> list[dic
         page_token = data.get("nextPageToken", "")
         if not page_token:
             break
+    if page_token:
+        print(f"warn: ConversationService truncated after {max_pages} pages ({len(convs)} conversations)", file=sys.stderr)
     return convs
 
 

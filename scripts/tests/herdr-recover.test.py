@@ -2,7 +2,9 @@
 """Unit tests for scripts/herdr-recover.py."""
 
 import argparse
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -256,6 +258,43 @@ class HerdrRecoverTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         m_agy.assert_not_called()
         m_loops.assert_not_called()
+
+    def test_list_agy_conversations_pagination_timeout_and_truncation(self) -> None:
+        seen: list[tuple[dict, int]] = []
+        pages = [
+            {"conversations": [{"id": "c1"}], "nextPageToken": "tok2"},
+            {"conversations": [{"id": "c2"}], "nextPageToken": "tok3"},
+        ]
+
+        class FakeResp:
+            def __init__(self, payload: dict) -> None:
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args) -> None:
+                return None
+
+        def fake_urlopen(req, timeout=0):
+            seen.append((json.loads(req.data.decode("utf-8")), timeout))
+            return FakeResp(pages[len(seen) - 1])
+
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:9999", "ANTIGRAVITY_CSRF_TOKEN": "tok"}), \
+             mock.patch.object(MOD.urllib.request, "urlopen", side_effect=fake_urlopen), \
+             contextlib.redirect_stderr(err):
+            convs = MOD.list_agy_conversations(max_pages=2)
+        self.assertEqual([c["id"] for c in convs], ["c1", "c2"])
+        self.assertEqual(seen, [({"pageSize": 40, "includeArchived": False}, 30), ({"pageSize": 40, "includeArchived": False, "pageToken": "tok2"}, 30)])
+        self.assertIn("truncated after 2 pages", err.getvalue())
+
+        with mock.patch.dict(os.environ, {"ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:9999", "ANTIGRAVITY_CSRF_TOKEN": "tok"}), \
+             mock.patch.object(MOD.urllib.request, "urlopen", side_effect=MOD.urllib.error.URLError("timed out")):
+            self.assertEqual(MOD.list_agy_conversations(), [])
 
 
 if __name__ == "__main__":
