@@ -199,6 +199,17 @@ for anything >~30s; never poll; reap finished agents. Usually 1-2 working agents
 tests print only failures. Always name the tier: in Claude Code set `model: sonnet` (reviewers excepted) and state the
 effort in the brief. Other hosts' primitives and tier models, plus the reviewer-role overrides: `skills/HOSTS.md`.
 
+When the user has asked for a long-running multi-lane orchestrator (a herdr tab driving many parallel
+lanes), the 3-4 cap above becomes a target of **5 actively working lanes at all times**. A lane is one
+worktree plus its working agent(s), driving one issue or branch to landing. A lane is waiting when it is
+blocked only on an external event (build lock, CI, a user answer, a queued run) and has no runnable step;
+waiting lanes don't count toward the 5. One standing dispatcher agent (not counted, exempt from reaping
+while the orchestrator runs, read-only, queues work for the orchestrator and creates no worktrees itself)
+finds work (per `work-selection`) whenever fewer than 5 lanes are active: backlog items, lane next steps,
+review follow-ups, finishing branches, unacted research answers, merged worktrees awaiting reclaim
+(tenet 9); it prefers lock-free work when builds or runs are saturated. Total open lanes stay within
+the build lock, memory and CI-capacity limits (`multi-agent-comms`).
+
 | Tier | Use for |
 |------|---------|
 | Sonnet 5.5 low | mechanical edits with a clear spec, lookups, single commands, rubric classification, short summaries |
