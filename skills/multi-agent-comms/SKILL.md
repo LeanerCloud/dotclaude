@@ -26,9 +26,15 @@ Before editing, building, installing or pushing:
 
 ## 3. Serialize shared steps with a per-project lock
 
-A lock is scoped to one project and shared only by that project's workstreams. A **project** is the unit that owns its checkout, build tree and runtime prefix (one app bring-up, one feature repo); its **workstreams** are the parallel sessions working inside it. Never take, wait on or invent a lock that spans projects: a session of project A must not queue behind project B, even when both use the same toolchain or runtime.
+A lock is scoped to one project and shared only by that project's workstreams. A **project** is the unit that owns its checkout, build tree and runtime prefix (one app bring-up, one feature repo); its **workstreams** are the parallel sessions working inside it. Never take, wait on or invent a lock that spans projects: a session of project A must not queue behind project B, even when both use the same toolchain or runtime. The one exception is a lock the user has named (below).
 
 Resources projects share (host RAM, swap, disk) get no lock. Check the live numbers before a heavy step (MemAvailable, free swap, free disk), bound the work with a timeout, and tell the user if it runs short. A physically single resource (one display, a licence) is the user's call; do not lock around it silently.
+
+When the user makes a resource single across projects (for example one emulator or guest-VM instance at a time, under a lock file the user named), every session takes that one lock, and batches its runs so it holds the lock as briefly as possible:
+- Do all builds first, outside the lock (memory-gated only), and prepare host-side helpers before taking it.
+- Take the lock once per batch. Inside it, run every queued test in a single boot of each runtime instance, in sequence, each under its own timeout. Shut each runtime (and any server it spawned that inherits the lock) down before releasing the lock. Check results on the host afterwards.
+- Subagents hand the lock-taking session a build script and a test list, each test with its wrapper, output log path and timeout, instead of starting runs themselves.
+- While runs are queued, keep subagents on code, tests and build scripts for other issues rather than idling on the lock.
 
 Run steps that must not happen twice at once within a project under an OS file lock (released on exit, including a crash, so no stale-lock cleanup):
 

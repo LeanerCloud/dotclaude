@@ -76,7 +76,7 @@ Scale ceremony to the project (a solo repo needs no formal process), never the u
   untouched code. Between two approaches, pick the simpler and proceed.
 - **Shared checkouts**: check for other sessions before editing/building/pushing; serialize shared
   steps under a per-project lock held only among that project's workstreams, never across projects
-  (`multi-agent-comms`).
+  unless the user names a machine-wide lock (`multi-agent-comms` §3).
 - **Comments**: default none; only the *why* the code cannot say, 1-2 lines.
 - **Backward compatibility** only for externally consumed libraries.
 - **Flag existing bugs** you read past; keep them in the project's `known-issues.md` (`project-docs`).
