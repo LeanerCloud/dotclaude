@@ -30,7 +30,8 @@ A lock is scoped to one project and shared only by that project's workstreams. A
 
 Resources projects share (host RAM, swap, disk) get no lock. Check the live numbers before a heavy step (MemAvailable, free swap, free disk), bound the work with a timeout, and tell the user if it runs short. A physically single resource (one display, a licence) is the user's call; do not lock around it silently.
 
-When the user makes a resource single across projects (for example one emulator or guest-VM instance at a time, under a lock file the user named), every session takes that one lock, and batches its runs so it holds the lock as briefly as possible:
+When the user caps a resource across projects (for example one emulator or guest-VM instance at a time under a lock file the user named, or up to N at once), every session takes a slot under that cap (with N = 1 the slot is that lock) and batches its runs so it holds the slot as briefly as possible:
+- With a cap of N > 1, take slots through one shared runner script that every session calls: N lock files (slot 1 being the user's original lock file, so plain `flock` callers still share it), at most one run per runtime prefix, starts serialized with a memory gate and a ramp, and the job runs with the lock fds closed so a daemonized server cannot pin a slot.
 - Do all builds first, outside the lock (memory-gated only), and prepare host-side helpers before taking it.
 - Take the lock once per batch. Inside it, run every queued test in a single boot of each runtime instance, in sequence, each under its own timeout. Shut each runtime (and any server it spawned that inherits the lock) down before releasing the lock. Check results on the host afterwards.
 - Subagents hand the lock-taking session a build script and a test list, each test with its wrapper, output log path and timeout, instead of starting runs themselves.
