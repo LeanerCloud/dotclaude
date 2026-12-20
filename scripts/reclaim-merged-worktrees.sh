@@ -10,6 +10,9 @@
 # --allow-fork also reclaims a branch whose merged PR came from the authenticated user's own fork
 # (a local remote must point at it); the fork branch is deleted, origin is never touched.
 #
+# A direct-landed branch whose reflog holds commits missing from the base (rewritten history) is
+# reported as `ask`; under --apply the verification agent is shown them and must say reclaim.
+#
 # Output, one line per item: <state> <name> <reason>, then a totals line.
 #   state: reclaimed | reclaimable | blocked | ask | skip | prunable
 # Exit 0 normally; non-zero only for usage errors (2) and the fail-closed abort (3).
@@ -270,20 +273,34 @@ landing_base() {
 
 # direct_landed <branch> <tip> <landing branch>: true when the branch has no PR but its tip is an ancestor of the
 # fetched origin landing branch (landed by a direct commit, AGENTS.md tenet 9). Evidence of work is
-# a reflog "commit" entry, and every commit the branch ever pointed at must be upstream (an ancestor
-# of the base, or an exact-patch match of a non-merge commit upstream), so a reset that dropped unlanded work, or a
-# fast-forward of a fresh branch, never counts. Sets DIRECT_BASE to the landing branch tip.
+# a reflog "commit" entry. Every other commit the branch ever pointed at that is not upstream (an
+# ancestor of the base, or an exact-patch match of a non-merge commit upstream) is listed in
+# $TMP/rewritten ("<sha> <reflog subject>"): a commit that a `commit (amend)` replaced (the newer
+# amend entry is upstream and has the same parents) is superseded and not listed; any other, such as
+# one a reset dropped, may hold work the tip lacks, so the caller must route it to verification and
+# never report the branch as plainly reclaimable. A fast-forward of a fresh branch never counts.
+# Sets DIRECT_BASE to the landing branch tip.
 direct_landed() {
-  local br="$1" tip="$2" lb="$3" ref sha subj commits=0
+  local br="$1" tip="$2" lb="$3" ref sha subj commits=0 prev_sha='' prev_subj='' prev_ok=0 ok
   ref="refs/remotes/origin/$lb"
+  : > "$TMP/rewritten"
   G fetch -q origin "+refs/heads/$lb:$ref" 2>/dev/null || return 1
   DIRECT_BASE="$(G rev-parse -q --verify "$ref^{commit}" 2>/dev/null)" || return 1
   G merge-base --is-ancestor "$tip" "$DIRECT_BASE" 2>/dev/null || return 1
   while read -r sha subj; do
     [ -n "$sha" ] || continue
     case "$subj" in commit*) commits=1 ;; esac
-    G merge-base --is-ancestor "$sha" "$DIRECT_BASE" 2>/dev/null && continue
-    upstream_equivalent "$sha" "$DIRECT_BASE" || return 1
+    ok=0
+    if G merge-base --is-ancestor "$sha" "$DIRECT_BASE" 2>/dev/null || upstream_equivalent "$sha" "$DIRECT_BASE"; then
+      ok=1
+    else
+      case "$prev_subj" in
+        "commit (amend)"*)
+          if [ "$prev_ok" -eq 1 ] && [ "$(G rev-parse "$sha^@" 2>/dev/null)" = "$(G rev-parse "$prev_sha^@" 2>/dev/null)" ]; then ok=1; fi ;;
+      esac
+      [ "$ok" -eq 1 ] || printf '%s %s\n' "$sha" "$subj" >> "$TMP/rewritten"
+    fi
+    prev_sha="$sha"; prev_subj="$subj"; prev_ok="$ok"
   done <<EOF
 $(G reflog show --format='%H %gs' "refs/heads/$br" 2>/dev/null)
 EOF
@@ -298,6 +315,7 @@ classify() {
   local frem='' fork_why='' fork_other_base='' other_base='' fork_rows='' fork_hits='' fork_slug='' fs fo fb
   local same_nums='' fork_nums=''
   MATCH_OIDS=
+  : > "$TMP/rewritten"
   FORK_OIDS=
   FORK_REMOTE=
   IS_FORK=0
@@ -350,6 +368,7 @@ classify() {
     if direct_landed "$br" "$tip" "$lb"; then
       MATCH_OIDS=" $DIRECT_BASE"
       CLASSIFY_SUMMARY="direct-landed on origin/$lb ($DIRECT_BASE)"
+      [ ! -s "$TMP/rewritten" ] || CLASSIFY_SUMMARY="$CLASSIFY_SUMMARY; REWRITTEN HISTORY: $(wc -l < "$TMP/rewritten" | tr -d ' ') reflog commit(s) not in origin/$lb"
       return 0
     fi
     emit skip "$name" "no merged PR for $br"
@@ -912,6 +931,16 @@ build_verify_prompt() { # <out_file> <kind> <br> <tip> <canon> <found> <valid_di
   {
     printf 'kind: %s\nrepo: %s\nbranch: %s\ntip: %s\nlanding_base: %s\nclassification: %s\n' \
       "$kind" "$REPO_MAIN" "$br" "$tip" "$LANDING_BASE" "$CLASSIFY_SUMMARY"
+    if [ -s "$TMP/rewritten" ]; then
+      printf '\nREWRITTEN HISTORY: the tip is on origin/%s (tip equals base tip: %s) but these reflog commits are not.\n' \
+        "$LANDING_BASE" "$([ "$tip" = "$(G rev-parse -q --verify "refs/remotes/origin/$LANDING_BASE^{commit}" 2>/dev/null)" ] && echo yes || echo no)"
+      printf 'Reclaim only if each one was superseded by or is contained in the tip; otherwise keep.\n'
+      head -n 10 "$TMP/rewritten" | while read -r rsha rsubj; do
+        printf 'unlanded %s (%s)\n' "$rsha" "$rsubj"
+        G log -n 1 --format='  subject: %s' "$rsha" 2>/dev/null
+        G diff --stat "$rsha" "$tip" 2>/dev/null | tail -n 6 | sed 's/^/  /'
+      done
+    fi
     if [ "$kind" = worktree ]; then
       printf 'worktree_path: %s\n\nmatched_plans:\n' "$canon"
       [ -s "$found" ] && cat "$found" || printf '(none)\n'
@@ -1087,7 +1116,11 @@ process_worktree() { # path branch flags
   done < "$TMP/dirs.$$"
 
   if [ "$APPLY" -eq 0 ]; then
-    emit reclaimable "$name" "branch $br is merged and the worktree is clean$refused"
+    if [ -s "$TMP/rewritten" ]; then
+      emit ask "$name" "branch $br tip is on origin/$LANDING_BASE but its reflog has $(wc -l < "$TMP/rewritten" | tr -d ' ') commit(s) not there (rewritten history); --apply asks the verification agent$refused"
+    else
+      emit reclaimable "$name" "branch $br is merged and the worktree is clean$refused"
+    fi
     return
   fi
   if ! verify_with_agent worktree "$br" "$tip" "$canon" "$found" "$TMP/valid_dirs.$$"; then
@@ -1142,7 +1175,11 @@ process_local_branch() { # branch
   tip="$(G rev-parse "refs/heads/$br" 2>&1)" || { emit blocked "$br" "cannot resolve branch: $tip"; return; }
   classify "$br" "$br" "$tip" || return 0
   if [ "$APPLY" -eq 0 ]; then
-    emit reclaimable "$br" "local branch without a worktree is merged"
+    if [ -s "$TMP/rewritten" ]; then
+      emit ask "$br" "tip is on origin/$LANDING_BASE but its reflog has $(wc -l < "$TMP/rewritten" | tr -d ' ') commit(s) not there (rewritten history); --apply asks the verification agent"
+    else
+      emit reclaimable "$br" "local branch without a worktree is merged"
+    fi
     return
   fi
   if ! verify_with_agent local-branch "$br" "$tip" "" "" ""; then
