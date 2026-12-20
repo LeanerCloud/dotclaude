@@ -77,6 +77,11 @@ Scale ceremony to the project (a solo repo needs no formal process), never the u
 - **Shared checkouts**: check for other sessions before editing/building/pushing; serialize shared
   steps under a per-project lock held only among that project's workstreams, never across projects
   unless the user names a machine-wide lock (`multi-agent-comms` §3).
+- **Work output** (build trees, app prefixes, downloads, experiments, run logs) goes under
+  `$WORK_ROOT` (default `~/work`), created with `~/.claude/scripts/work-dir.sh` (layout in its
+  header; it records lane, purpose, date and whether the dir is regenerable); never in ad-hoc home
+  dirs. Old dirs moved there leave a symlink, so resolve a working dir with `realpath` and use the
+  target in commands, process matching and anything you write down.
 - **Comments**: default none; only the *why* the code cannot say, 1-2 lines.
 - **Backward compatibility** only for externally consumed libraries.
 - **Flag existing bugs** you read past; keep them in the project's `known-issues.md` (`project-docs`).
