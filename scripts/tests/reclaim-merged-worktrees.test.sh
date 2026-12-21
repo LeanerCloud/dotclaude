@@ -1249,6 +1249,29 @@ c88_many_unlanded_commits_state_the_omitted_count() {
   a_out '^ask a '; a_wt a present; a_local b-a present
   grep -q '(2 more unlanded commit(s) omitted)' "$C/agent/claude.prompt" || bad "prompt does not state the omitted count"
 }
+c89_local_branch_rewritten_history_agent_reclaim_ignored() {
+  mkenv c89; mkwt a
+  echo lost > "$C/wt/a/lost.txt"; git -C "$C/wt/a" add lost.txt; git -C "$C/wt/a" commit -q -m lost
+  git -C "$C/wt/a" reset -q --hard HEAD~1; land_direct a
+  git -C "$C/main" worktree remove "$C/wt/a"
+  run_s --branch b-a
+  a_out '^ask b-a .*rewritten history'; a_no_out 'reclaimable b-a'
+  run_s --apply --branch b-a
+  a_out '^ask b-a .*owner confirmation.*said reclaim'; a_no_out 'reclaimed b-a'
+  a_local b-a present; a_remote b-a present
+  local rl; rl="$(git -C "$C/main" reflog show --format=%gs "refs/heads/b-a")"
+  case "$rl" in *"commit: lost"*) ;; *) bad "reflog of the dropped commit is gone" ;; esac
+}
+c90_dossier_escapes_odd_path_names() {
+  mkenv c90; mkwt a
+  local odd; odd="$(printf 'x\ny.txt')"
+  echo s > "$C/wt/a/$odd"; git -C "$C/wt/a" add -- "$odd"; git -C "$C/wt/a" commit -q --amend -m c1
+  git -C "$C/wt/a" rm -q -- "$odd"; git -C "$C/wt/a" commit -q --amend -m c2
+  git -C "$C/wt/a" push -q -f origin b-a; land_direct a
+  run_s --apply
+  a_out '^ask a '; a_wt a present
+  grep -qF 'tip DIFFERS: $'"'"'x\ny.txt'"'" "$C/agent/claude.prompt" || bad "odd path not escaped in the dossier"
+}
 c56_direct_landing_dirty_blocked() {
   mkenv c56; mkwt a; land_direct a; echo x >> "$C/wt/a/a.txt"
   run_s --apply
@@ -1649,7 +1672,7 @@ c32_fork_third_party_owner c33_fork_null_head_repository c34_fork_without_local_
 c36_fork_match_beside_same_repo_row c37_fork_https_remote_uppercase_owner c38_fork_local_branch_without_worktree
 c39_fork_open_pr_same_head_name c40_fork_pr_head_not_fetchable c41_unknown_flag c42_gh_user_failure_aborts_only_with_flag c43_fork_remote_moves_before_push c44_fork_oids_bound_to_selected_repo c45_fork_base_bound_to_selected_repo
 d01_declared_on_default_reclaims d01b_last_line_without_newline d02_declared_only_on_branch_blocked d03_no_declaration_file_unchanged d04_stale_ref_refreshed d05_fetch_fails_means_no_declarations d05c_fetch_fails_and_ref_missing d05b_narrow_refspec_clone d06_symlink_blob_ignored d07_invalid_lines_skipped_with_warning d08_secret_name_still_blocks d09_declared_dir_blocks d10_declared_file_in_ignored_dir_blocks d11_no_prefix_suffix_or_depth_match d12_bracket_entry_matched_literally d13_declared_symlink_entry_blocks x1_quoted_name_declaration_rejected x2_quoted_dir_declaration_rejected x3_git_component_case_insensitive x4_plain_git_dir_declarable c46_path_with_tab_or_newline_blocked c47_build_dir_inside_bad_path_worktree_refused c48_main_path_with_tab_keeps_main_skip c49_locked_with_reason c50_bad_path_worktree_branch_not_local c51_branch_also_at_refused_path_blocked c52_refused_path_branch_match_is_exact
-c53_direct_commit_landing_reclaimed c54_fresh_branch_inside_base_not_reclaimed c55_direct_landing_with_extra_commit_kept c81_amended_commit_then_landed_reclaimed c82_reset_then_different_commit_needs_agent c83_rewritten_history_with_extra_commit_kept c84_amend_that_drops_content_needs_owner c85_twice_amended_dropping_content_needs_owner c86_message_only_amend_reclaimed c87_amend_changing_a_kept_file_needs_owner c88_many_unlanded_commits_state_the_omitted_count c56_direct_landing_dirty_blocked c57_direct_landing_remote_ahead_kept c58_direct_landing_open_pr_protected c59_fresh_branch_fast_forwarded_not_reclaimed c60_fresh_branch_rebased_not_reclaimed c61_reset_dropped_unlanded_commit_kept c62_empty_reflog_not_reclaimed c63_direct_landing_after_rebase_reclaimed c64_direct_landing_fetch_failure_skips c65_reset_dropped_unlanded_merge_kept c66_whitespace_only_difference_kept c67_landing_on_the_branch_it_was_created_from_reclaimed c68_created_from_stable_but_not_landed_kept c69_created_from_stable_landed_only_on_default_kept c70_created_from_head_landed_on_stable_kept c71_pr_merged_into_the_branch_it_was_created_from_reclaimed c72_the_landing_branch_itself_is_protected c73_landing_branch_made_from_a_remote_ref_is_protected c74_created_from_a_local_only_branch_uses_the_default_branch c75_created_from_an_open_pr_head_is_not_reclaimed c76_created_from_a_merged_pr_head_is_not_reclaimed c77_pr_retargeted_to_the_default_branch_is_reclaimed c78_a_failed_pr_head_query_means_no_landing_branch c79_created_from_a_closed_unmerged_pr_head_is_not_reclaimed c80_the_landing_branch_stays_protected_after_a_back_merge_pr
+c53_direct_commit_landing_reclaimed c54_fresh_branch_inside_base_not_reclaimed c55_direct_landing_with_extra_commit_kept c81_amended_commit_then_landed_reclaimed c82_reset_then_different_commit_needs_agent c83_rewritten_history_with_extra_commit_kept c84_amend_that_drops_content_needs_owner c85_twice_amended_dropping_content_needs_owner c86_message_only_amend_reclaimed c87_amend_changing_a_kept_file_needs_owner c88_many_unlanded_commits_state_the_omitted_count c89_local_branch_rewritten_history_agent_reclaim_ignored c90_dossier_escapes_odd_path_names c56_direct_landing_dirty_blocked c57_direct_landing_remote_ahead_kept c58_direct_landing_open_pr_protected c59_fresh_branch_fast_forwarded_not_reclaimed c60_fresh_branch_rebased_not_reclaimed c61_reset_dropped_unlanded_commit_kept c62_empty_reflog_not_reclaimed c63_direct_landing_after_rebase_reclaimed c64_direct_landing_fetch_failure_skips c65_reset_dropped_unlanded_merge_kept c66_whitespace_only_difference_kept c67_landing_on_the_branch_it_was_created_from_reclaimed c68_created_from_stable_but_not_landed_kept c69_created_from_stable_landed_only_on_default_kept c70_created_from_head_landed_on_stable_kept c71_pr_merged_into_the_branch_it_was_created_from_reclaimed c72_the_landing_branch_itself_is_protected c73_landing_branch_made_from_a_remote_ref_is_protected c74_created_from_a_local_only_branch_uses_the_default_branch c75_created_from_an_open_pr_head_is_not_reclaimed c76_created_from_a_merged_pr_head_is_not_reclaimed c77_pr_retargeted_to_the_default_branch_is_reclaimed c78_a_failed_pr_head_query_means_no_landing_branch c79_created_from_a_closed_unmerged_pr_head_is_not_reclaimed c80_the_landing_branch_stays_protected_after_a_back_merge_pr
 a01_agent_reclaim_verdict_and_nonce_fenced_prompt a02_agent_keep_vetoes_deletion a03_agent_ask_vetoes_deletion a04_claude_rate_limit_falls_back_to_agy a05_agy_gemini_exhausted_uses_3p_model a06_agy_all_exhausted_and_claude_unavailable_fails_closed a07_agy_non_number_remaining_fraction_fails_closed a08_missing_both_binaries_fails_closed a09_pinned_agent_never_falls_back a10_malformed_json_and_timeout_fail_closed a11_toctou_dirty_file_and_head_switch_during_verification a12_toctou_unverified_build_dir_not_deleted a13_deterministic_blocked_cannot_be_overridden a14_report_mode_never_invokes_agents a15_local_branch_veto_and_invalid_env_aborts"
 
 for t in $CASES; do

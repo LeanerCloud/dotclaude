@@ -960,11 +960,14 @@ build_verify_prompt() { # <out_file> <kind> <br> <tip> <canon> <found> <valid_di
         head -n 10 "$TMP/rewritten" | while read -r rsha rsubj; do
           printf 'unlanded %s (%s)\n' "$rsha" "$(printf '%s' "$rsubj" | cut -c1-80)"
           G diff --stat "$rsha^!" 2>/dev/null | tail -n 8 | sed 's/^/  /'
-          G diff-tree -r --root --no-commit-id --name-only "$rsha" 2>/dev/null | head -n 8 | while IFS= read -r rp; do
+          rn=0
+          G diff-tree -r -z --root --no-commit-id --name-only "$rsha" 2>/dev/null | while IFS= read -r -d '' rp; do
+            rn=$((rn + 1))
+            [ "$rn" -le 8 ] || break
             if [ "$(G ls-tree "$rsha" -- "$rp" 2>/dev/null)" = "$(G ls-tree "$tip" -- "$rp" 2>/dev/null)" ]; then
-              printf '  tip same: %s\n' "$rp"
+              printf '  tip same: %q\n' "$rp"
             else
-              printf '  tip DIFFERS: %s\n' "$rp"
+              printf '  tip DIFFERS: %q\n' "$rp"
             fi
           done
         done
@@ -1115,6 +1118,14 @@ verify_with_agent() { # <kind> <br> <tip> <canon> <found> <valid_dirs>
 
 # ---------------------------------------------------------------- items
 
+# rewritten_veto <item>: when the branch has reflog commits not in the base (rewritten history), an agent
+# reclaim verdict never deletes: emit ask and return 0 so the caller returns. Both process_* call it
+# right after verify_with_agent, before any deletion; delete_refs is only reachable past it.
+rewritten_veto() {
+  [ "$AGENT_VERDICT_ACTION" = reclaim ] && [ -s "$TMP/rewritten" ] || return 1
+  emit ask "$1" "rewritten history ($(wc -l < "$TMP/rewritten" | tr -d ' ') reflog commit(s) not in origin/$LANDING_BASE) needs owner confirmation; agent($AGENT_VERDICT_TOOL) said reclaim: $AGENT_VERDICT_REASON"
+}
+
 process_worktree() { # path branch flags
   local path="$1" br="$2" flags="$3" name canon tip new_tip found locked=0 msg d why refused="" p
   name="$(basename "$path")"
@@ -1157,14 +1168,7 @@ process_worktree() { # path branch flags
     emit blocked "$name" "agent verification unavailable ($AGENT_VERDICT_REASON)"
     return
   fi
-  if [ "$AGENT_VERDICT_ACTION" = reclaim ] && [ -s "$TMP/rewritten" ]; then
-    emit ask "$name" "rewritten history ($(wc -l < "$TMP/rewritten" | tr -d ' ') reflog commit(s) not in origin/$LANDING_BASE) needs owner confirmation; agent($AGENT_VERDICT_TOOL) said reclaim: $AGENT_VERDICT_REASON"
-    return
-  fi
-  if [ "$AGENT_VERDICT_ACTION" = reclaim ] && [ -s "$TMP/rewritten" ]; then
-    emit ask "$br" "rewritten history ($(wc -l < "$TMP/rewritten" | tr -d ' ') reflog commit(s) not in origin/$LANDING_BASE) needs owner confirmation; agent($AGENT_VERDICT_TOOL) said reclaim: $AGENT_VERDICT_REASON"
-    return
-  fi
+  rewritten_veto "$name" && return
   case "$AGENT_VERDICT_ACTION" in
     reclaim) ;;
     keep) emit blocked "$name" "agent($AGENT_VERDICT_TOOL) kept: $AGENT_VERDICT_REASON"; return ;;
@@ -1224,6 +1228,7 @@ process_local_branch() { # branch
     emit blocked "$br" "agent verification unavailable ($AGENT_VERDICT_REASON)"
     return
   fi
+  rewritten_veto "$br" && return
   case "$AGENT_VERDICT_ACTION" in
     reclaim) ;;
     keep) emit blocked "$br" "agent($AGENT_VERDICT_TOOL) kept: $AGENT_VERDICT_REASON"; return ;;
