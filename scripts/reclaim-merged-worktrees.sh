@@ -22,6 +22,8 @@
 # ~/.claude/projects/*/plans/*.md); it exists so the fixture suite never reads real plans.
 # RECLAIM_AGENT selects the pre-deletion verification agent for --apply: auto (default, picks
 # claude or agy based on available tokens with automatic fallback), claude, or agy.
+# RECLAIM_CLAUDE_BIN is the claude binary to run (default: the mise-installed real binary if present,
+# else `claude` from PATH; a mise command wrapper on PATH can hang forever).
 # RECLAIM_VERIFY_TIMEOUT bounds each agent verification call in seconds (default 120).
 #
 # Bash 3.2 compatible (macOS /bin/bash). No `set -e`: every step is checked explicitly so
@@ -917,17 +919,33 @@ sanitize_reason() {
 }
 
 claude_ready() {
-  local state_f="$TMP/agent.claude.state" out_f="$TMP/cauth.out.$$" err_f="$TMP/cauth.err.$$"
-  if [ -f "$state_f" ]; then [ "$(cat "$state_f")" = ready ]; return; fi
-  if ! command -v claude >/dev/null 2>&1; then echo unavailable > "$state_f"; return 1; fi
-  if [ -n "${ANTHROPIC_API_KEY:-}" ]; then echo ready > "$state_f"; return 0; fi
-  if run_with_timeout "$PRECHECK_TIMEOUT" "$out_f" "$err_f" /dev/null \
-    env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT claude auth status; then
-    if tr -d '\r' < "$out_f" | jq -e '.loggedIn == true' >/dev/null 2>&1; then
-      echo ready > "$state_f"; return 0
-    fi
+  local state_f="$TMP/agent.claude.state" out_f="$TMP/cauth.out.$$" err_f="$TMP/cauth.err.$$" rc
+  CLAUDE_BIN="${RECLAIM_CLAUDE_BIN:-}"
+  if [ -z "$CLAUDE_BIN" ]; then
+    CLAUDE_BIN="$HOME/.local/share/mise/installs/claude/latest/claude"
+    [ -f "$CLAUDE_BIN" ] && [ -x "$CLAUDE_BIN" ] || CLAUDE_BIN="$(command -v claude 2>/dev/null || true)"
   fi
-  echo unavailable > "$state_f"; return 1
+  if [ -f "$state_f" ]; then [ "$(cat "$state_f")" = ready ]; return; fi
+  if [ -z "$CLAUDE_BIN" ]; then echo unavailable > "$state_f"; return 1; fi
+  if [ ! -f "$CLAUDE_BIN" ] || [ ! -x "$CLAUDE_BIN" ]; then
+    echo "unavailable (${RECLAIM_CLAUDE_BIN:+RECLAIM_CLAUDE_BIN }$CLAUDE_BIN not executable)" > "$state_f"; return 1
+  fi
+  if [ -n "${ANTHROPIC_API_KEY:-}" ]; then echo ready > "$state_f"; return 0; fi
+  run_with_timeout "$PRECHECK_TIMEOUT" "$out_f" "$err_f" /dev/null \
+    env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT "$CLAUDE_BIN" auth status
+  rc=$?
+  if [ "$rc" -eq 124 ]; then echo "unavailable (auth status timed out after ${PRECHECK_TIMEOUT}s)" > "$state_f"; return 1; fi
+  if tr -d '\r' < "$out_f" | jq -e '.loggedIn == true' >/dev/null 2>&1; then
+    if [ "$rc" -eq 0 ]; then echo ready > "$state_f"; return 0; fi
+    echo "unavailable (auth status error rc=$rc)" > "$state_f"
+  elif tr -d '\r' < "$out_f" | jq -e '.loggedIn == false' >/dev/null 2>&1; then
+    echo "unavailable (logged out)" > "$state_f"
+  elif [ "$rc" -eq 0 ]; then
+    echo "unavailable (auth status unparseable)" > "$state_f"
+  else
+    echo "unavailable (auth status error rc=$rc)" > "$state_f"
+  fi
+  return 1
 }
 
 agy_ready() {
@@ -1029,7 +1047,7 @@ parse_verdict() { # <agent> <out_file>
 
 invoke_claude() { # <prompt_file> <canon>
   local prompt_f="$1" canon="$2" out_f="$TMP/vc.out.$$" err_f="$TMP/vc.err.$$" rc
-  local -a cmd=(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT claude -p
+  local -a cmd=(env -u CLAUDECODE -u CLAUDE_CODE_ENTRYPOINT -u CLAUDE_CODE_SSE_PORT "$CLAUDE_BIN" -p
     --no-session-persistence --disable-slash-commands --restricted --strict-mcp-config
     --permission-prompts none --tools "Read,Glob,Grep" --effort low --model sonnet
     --output-format json --json-schema "$VERIFY_SCHEMA" --add-dir "$REPO_MAIN")
