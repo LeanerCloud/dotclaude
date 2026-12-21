@@ -15,7 +15,13 @@ BASE=/private/tmp/claude-501/reclaim-tests
 mkdir -p "$BASE" || exit 1
 ROOT="$(mktemp -d "$BASE/run.XXXXXX")" || exit 1
 mkdir -p "$ROOT/bin"
-trap 'pkill -P $$ sleep 2>/dev/null; true' EXIT
+cleanup() {
+  pkill -P $$ sleep 2>/dev/null
+  # only this run's own mktemp dir; KEEP_TESTS=1 keeps it for debugging
+  case "$ROOT" in "$BASE"/run.?*) [ -n "${KEEP_TESTS:-}" ] || rm -rf -- "$ROOT" ;; esac
+  true
+}
+trap cleanup EXIT
 
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid
@@ -1160,7 +1166,7 @@ c55_direct_landing_with_extra_commit_kept() {
 }
 c81_amended_commit_then_landed_reclaimed() {
   mkenv c81; mkwt a
-  echo amended > "$C/wt/a/a.txt"; git -C "$C/wt/a" add a.txt; git -C "$C/wt/a" commit -q --amend -m "work a v2"
+  echo more > "$C/wt/a/b.txt"; git -C "$C/wt/a" add b.txt; git -C "$C/wt/a" commit -q --amend -m "work a v2"
   git -C "$C/wt/a" push -q -f origin b-a; land_direct a
   run_s
   a_out '^reclaimable a '; a_no_out 'rewritten history'
@@ -1179,10 +1185,11 @@ c82_reset_then_different_commit_needs_agent() {
   a_out '^blocked a agent\(claude\) kept'; a_wt a present; a_local b-a present
   rm "$C/agent/claude_action"
   run_s --apply
-  a_out '^reclaimed a '; a_wt a absent; a_local b-a absent
+  a_out '^ask a .*owner confirmation.*said reclaim'; a_wt a present; a_local b-a present
   grep -q 'REWRITTEN HISTORY' "$C/agent/claude.prompt" || bad "prompt missing the rewritten-history section"
   grep -q '^unlanded [0-9a-f]\{40\} (commit: work a)' "$C/agent/claude.prompt" || bad "prompt missing the dropped commit"
-  grep -q 'a.txt' "$C/agent/claude.prompt" || bad "prompt missing the diff stat to the tip"
+  grep -q 'a.txt' "$C/agent/claude.prompt" || bad "prompt missing the commit patch stat"
+  grep -q 'tip DIFFERS: a.txt' "$C/agent/claude.prompt" || bad "prompt missing the per-path tip comparison"
 }
 c83_rewritten_history_with_extra_commit_kept() {
   mkenv c83; mkwt a
@@ -1192,6 +1199,55 @@ c83_rewritten_history_with_extra_commit_kept() {
   echo more > "$C/wt/a/more.txt"; git -C "$C/wt/a" add more.txt; git -C "$C/wt/a" commit -q -m more
   run_s --apply
   a_out '^skip a .*no merged PR'; a_wt a present; a_local b-a present
+}
+amend_removed_file() { # name: C1 adds extra.txt via amend; the caller then drops it with a second amend
+  mkwt "$1"
+  echo secret > "$C/wt/$1/extra.txt"; git -C "$C/wt/$1" add extra.txt; git -C "$C/wt/$1" commit -q --amend -m c1
+}
+c84_amend_that_drops_content_needs_owner() {
+  mkenv c84; amend_removed_file a
+  git -C "$C/wt/a" rm -q extra.txt; git -C "$C/wt/a" commit -q --amend -m c2
+  git -C "$C/wt/a" push -q -f origin b-a; land_direct a
+  run_s
+  a_out '^ask a .*rewritten history'; a_no_out 'reclaimable a'
+  run_s --apply
+  a_out '^ask a '; a_no_out 'reclaimed a'; a_wt a present; a_local b-a present
+  grep -q 'tip DIFFERS: extra.txt' "$C/agent/claude.prompt" || bad "prompt missing the dropped file"
+}
+c85_twice_amended_dropping_content_needs_owner() {
+  mkenv c85; amend_removed_file a
+  git -C "$C/wt/a" commit -q --amend -m c1b
+  git -C "$C/wt/a" rm -q extra.txt; git -C "$C/wt/a" commit -q --amend -m c2
+  git -C "$C/wt/a" push -q -f origin b-a; land_direct a
+  run_s --apply
+  a_out '^ask a '; a_no_out 'reclaimed a'; a_wt a present; a_local b-a present
+}
+c86_message_only_amend_reclaimed() {
+  mkenv c86; mkwt a
+  git -C "$C/wt/a" commit -q --amend -m "reworded"
+  git -C "$C/wt/a" push -q -f origin b-a; land_direct a
+  run_s
+  a_out '^reclaimable a '; a_no_out 'rewritten history'
+  run_s --apply
+  a_out '^reclaimed a '; a_wt a absent; a_local b-a absent
+}
+c87_amend_changing_a_kept_file_needs_owner() {
+  mkenv c87; mkwt a
+  echo amended > "$C/wt/a/a.txt"; git -C "$C/wt/a" add a.txt; git -C "$C/wt/a" commit -q --amend -m "work a v2"
+  git -C "$C/wt/a" push -q -f origin b-a; land_direct a
+  run_s
+  a_out '^ask a .*rewritten history'
+}
+c88_many_unlanded_commits_state_the_omitted_count() {
+  mkenv c88; git -C "$C/main" worktree add -q "$C/wt/a" -b b-a main
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+    echo "$i" > "$C/wt/a/f$i.txt"; git -C "$C/wt/a" add "f$i.txt"; git -C "$C/wt/a" commit -q -m "c$i"
+  done
+  git -C "$C/wt/a" reset -q --hard main
+  run_s --apply
+  a_out '^ask a '; a_wt a present; a_local b-a present
+  grep -q '(2 more unlanded commit(s) omitted)' "$C/agent/claude.prompt" || bad "prompt does not state the omitted count"
 }
 c56_direct_landing_dirty_blocked() {
   mkenv c56; mkwt a; land_direct a; echo x >> "$C/wt/a/a.txt"
@@ -1238,6 +1294,8 @@ c61_reset_dropped_unlanded_commit_kept() {
   echo keep > "$C/agent/claude_action"
   run_s --apply
   a_out '^blocked a agent\(claude\) kept'; a_wt a present; a_local b-a present
+  rm "$C/agent/claude_action"; run_s --apply
+  a_out '^ask a .*owner confirmation'; a_wt a present; a_local b-a present
 }
 c62_empty_reflog_not_reclaimed() {
   mkenv c62; git -C "$C/main" config core.logAllRefUpdates false
@@ -1273,6 +1331,8 @@ c65_reset_dropped_unlanded_merge_kept() {
   echo keep > "$C/agent/claude_action"
   run_s --apply
   a_out '^blocked a agent\(claude\) kept'; a_wt a present; a_local b-a present
+  rm "$C/agent/claude_action"; run_s --apply
+  a_out '^ask a .*owner confirmation'; a_wt a present; a_local b-a present
 }
 c66_whitespace_only_difference_kept() {
   mkenv c66; git -C "$C/main" worktree add -q "$C/wt/a" -b b-a main
@@ -1285,6 +1345,8 @@ c66_whitespace_only_difference_kept() {
   echo keep > "$C/agent/claude_action"
   run_s --apply
   a_out '^blocked a agent\(claude\) kept'; a_wt a present; a_local b-a present
+  rm "$C/agent/claude_action"; run_s --apply
+  a_out '^ask a .*owner confirmation'; a_wt a present; a_local b-a present
 }
 
 mkstable() { # origin gets a stable branch at main's tip, as AutoSpotting's stable-1.4.x beside its default branch
@@ -1587,7 +1649,7 @@ c32_fork_third_party_owner c33_fork_null_head_repository c34_fork_without_local_
 c36_fork_match_beside_same_repo_row c37_fork_https_remote_uppercase_owner c38_fork_local_branch_without_worktree
 c39_fork_open_pr_same_head_name c40_fork_pr_head_not_fetchable c41_unknown_flag c42_gh_user_failure_aborts_only_with_flag c43_fork_remote_moves_before_push c44_fork_oids_bound_to_selected_repo c45_fork_base_bound_to_selected_repo
 d01_declared_on_default_reclaims d01b_last_line_without_newline d02_declared_only_on_branch_blocked d03_no_declaration_file_unchanged d04_stale_ref_refreshed d05_fetch_fails_means_no_declarations d05c_fetch_fails_and_ref_missing d05b_narrow_refspec_clone d06_symlink_blob_ignored d07_invalid_lines_skipped_with_warning d08_secret_name_still_blocks d09_declared_dir_blocks d10_declared_file_in_ignored_dir_blocks d11_no_prefix_suffix_or_depth_match d12_bracket_entry_matched_literally d13_declared_symlink_entry_blocks x1_quoted_name_declaration_rejected x2_quoted_dir_declaration_rejected x3_git_component_case_insensitive x4_plain_git_dir_declarable c46_path_with_tab_or_newline_blocked c47_build_dir_inside_bad_path_worktree_refused c48_main_path_with_tab_keeps_main_skip c49_locked_with_reason c50_bad_path_worktree_branch_not_local c51_branch_also_at_refused_path_blocked c52_refused_path_branch_match_is_exact
-c53_direct_commit_landing_reclaimed c54_fresh_branch_inside_base_not_reclaimed c55_direct_landing_with_extra_commit_kept c81_amended_commit_then_landed_reclaimed c82_reset_then_different_commit_needs_agent c83_rewritten_history_with_extra_commit_kept c56_direct_landing_dirty_blocked c57_direct_landing_remote_ahead_kept c58_direct_landing_open_pr_protected c59_fresh_branch_fast_forwarded_not_reclaimed c60_fresh_branch_rebased_not_reclaimed c61_reset_dropped_unlanded_commit_kept c62_empty_reflog_not_reclaimed c63_direct_landing_after_rebase_reclaimed c64_direct_landing_fetch_failure_skips c65_reset_dropped_unlanded_merge_kept c66_whitespace_only_difference_kept c67_landing_on_the_branch_it_was_created_from_reclaimed c68_created_from_stable_but_not_landed_kept c69_created_from_stable_landed_only_on_default_kept c70_created_from_head_landed_on_stable_kept c71_pr_merged_into_the_branch_it_was_created_from_reclaimed c72_the_landing_branch_itself_is_protected c73_landing_branch_made_from_a_remote_ref_is_protected c74_created_from_a_local_only_branch_uses_the_default_branch c75_created_from_an_open_pr_head_is_not_reclaimed c76_created_from_a_merged_pr_head_is_not_reclaimed c77_pr_retargeted_to_the_default_branch_is_reclaimed c78_a_failed_pr_head_query_means_no_landing_branch c79_created_from_a_closed_unmerged_pr_head_is_not_reclaimed c80_the_landing_branch_stays_protected_after_a_back_merge_pr
+c53_direct_commit_landing_reclaimed c54_fresh_branch_inside_base_not_reclaimed c55_direct_landing_with_extra_commit_kept c81_amended_commit_then_landed_reclaimed c82_reset_then_different_commit_needs_agent c83_rewritten_history_with_extra_commit_kept c84_amend_that_drops_content_needs_owner c85_twice_amended_dropping_content_needs_owner c86_message_only_amend_reclaimed c87_amend_changing_a_kept_file_needs_owner c88_many_unlanded_commits_state_the_omitted_count c56_direct_landing_dirty_blocked c57_direct_landing_remote_ahead_kept c58_direct_landing_open_pr_protected c59_fresh_branch_fast_forwarded_not_reclaimed c60_fresh_branch_rebased_not_reclaimed c61_reset_dropped_unlanded_commit_kept c62_empty_reflog_not_reclaimed c63_direct_landing_after_rebase_reclaimed c64_direct_landing_fetch_failure_skips c65_reset_dropped_unlanded_merge_kept c66_whitespace_only_difference_kept c67_landing_on_the_branch_it_was_created_from_reclaimed c68_created_from_stable_but_not_landed_kept c69_created_from_stable_landed_only_on_default_kept c70_created_from_head_landed_on_stable_kept c71_pr_merged_into_the_branch_it_was_created_from_reclaimed c72_the_landing_branch_itself_is_protected c73_landing_branch_made_from_a_remote_ref_is_protected c74_created_from_a_local_only_branch_uses_the_default_branch c75_created_from_an_open_pr_head_is_not_reclaimed c76_created_from_a_merged_pr_head_is_not_reclaimed c77_pr_retargeted_to_the_default_branch_is_reclaimed c78_a_failed_pr_head_query_means_no_landing_branch c79_created_from_a_closed_unmerged_pr_head_is_not_reclaimed c80_the_landing_branch_stays_protected_after_a_back_merge_pr
 a01_agent_reclaim_verdict_and_nonce_fenced_prompt a02_agent_keep_vetoes_deletion a03_agent_ask_vetoes_deletion a04_claude_rate_limit_falls_back_to_agy a05_agy_gemini_exhausted_uses_3p_model a06_agy_all_exhausted_and_claude_unavailable_fails_closed a07_agy_non_number_remaining_fraction_fails_closed a08_missing_both_binaries_fails_closed a09_pinned_agent_never_falls_back a10_malformed_json_and_timeout_fail_closed a11_toctou_dirty_file_and_head_switch_during_verification a12_toctou_unverified_build_dir_not_deleted a13_deterministic_blocked_cannot_be_overridden a14_report_mode_never_invokes_agents a15_local_branch_veto_and_invalid_env_aborts"
 
 for t in $CASES; do

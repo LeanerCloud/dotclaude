@@ -11,7 +11,8 @@
 # (a local remote must point at it); the fork branch is deleted, origin is never touched.
 #
 # A direct-landed branch whose reflog holds commits missing from the base (rewritten history) is
-# reported as `ask`; under --apply the verification agent is shown them and must say reclaim.
+# reported as `ask`; under --apply the verification agent is shown them, but a reclaim verdict is
+# ignored (still `ask`): only the owner may confirm deleting rewritten history (tenet 9).
 #
 # Output, one line per item: <state> <name> <reason>, then a totals line.
 #   state: reclaimed | reclaimable | blocked | ask | skip | prunable
@@ -271,12 +272,30 @@ landing_base() {
   fi
 }
 
+# content_in_tip <sha> <tip>: true when nothing <sha> introduced is lost in <tip>: the trees are equal
+# (a message-only amend), or <sha> is a single-parent or root commit and every path it changed has the
+# same tree entry (mode, type, blob) in <tip>, deletions included. Merges and any git failure are false.
+content_in_tip() {
+  local sha="$1" tip="$2" st stt path n
+  st="$(G rev-parse "$sha^{tree}" 2>/dev/null)" || return 1
+  stt="$(G rev-parse "$tip^{tree}" 2>/dev/null)" || return 1
+  [ "$st" = "$stt" ] && return 0
+  n="$(G rev-list --parents -n 1 "$sha" 2>/dev/null | wc -w | tr -d ' ')"
+  [ "$n" -le 2 ] || return 1
+  G diff-tree -r -z --root --no-commit-id --name-only "$sha" 2>/dev/null > "$TMP/cit_paths" || return 1
+  while IFS= read -r -d '' path; do
+    [ "$(G ls-tree "$sha" -- "$path" 2>/dev/null)" = "$(G ls-tree "$tip" -- "$path" 2>/dev/null)" ] || return 1
+  done < "$TMP/cit_paths"
+  return 0
+}
+
 # direct_landed <branch> <tip> <landing branch>: true when the branch has no PR but its tip is an ancestor of the
 # fetched origin landing branch (landed by a direct commit, AGENTS.md tenet 9). Evidence of work is
 # a reflog "commit" entry. Every other commit the branch ever pointed at that is not upstream (an
 # ancestor of the base, or an exact-patch match of a non-merge commit upstream) is listed in
 # $TMP/rewritten ("<sha> <reflog subject>"): a commit that a `commit (amend)` replaced (the newer
-# amend entry is upstream and has the same parents) is superseded and not listed; any other, such as
+# amend entry is upstream, has the same parents, and everything the replaced commit changed is
+# identical in the tip: content_in_tip) is superseded and not listed; any other, such as
 # one a reset dropped, may hold work the tip lacks, so the caller must route it to verification and
 # never report the branch as plainly reclaimable. A fast-forward of a fresh branch never counts.
 # Sets DIRECT_BASE to the landing branch tip.
@@ -296,7 +315,8 @@ direct_landed() {
     else
       case "$prev_subj" in
         "commit (amend)"*)
-          if [ "$prev_ok" -eq 1 ] && [ "$(G rev-parse "$sha^@" 2>/dev/null)" = "$(G rev-parse "$prev_sha^@" 2>/dev/null)" ]; then ok=1; fi ;;
+          if [ "$prev_ok" -eq 1 ] && [ "$(G rev-parse "$sha^@" 2>/dev/null)" = "$(G rev-parse "$prev_sha^@" 2>/dev/null)" ] \
+            && content_in_tip "$sha" "$tip"; then ok=1; fi ;;
       esac
       [ "$ok" -eq 1 ] || printf '%s %s\n' "$sha" "$subj" >> "$TMP/rewritten"
     fi
@@ -932,14 +952,24 @@ build_verify_prompt() { # <out_file> <kind> <br> <tip> <canon> <found> <valid_di
     printf 'kind: %s\nrepo: %s\nbranch: %s\ntip: %s\nlanding_base: %s\nclassification: %s\n' \
       "$kind" "$REPO_MAIN" "$br" "$tip" "$LANDING_BASE" "$CLASSIFY_SUMMARY"
     if [ -s "$TMP/rewritten" ]; then
-      printf '\nREWRITTEN HISTORY: the tip is on origin/%s (tip equals base tip: %s) but these reflog commits are not.\n' \
-        "$LANDING_BASE" "$([ "$tip" = "$(G rev-parse -q --verify "refs/remotes/origin/$LANDING_BASE^{commit}" 2>/dev/null)" ] && echo yes || echo no)"
-      printf 'Reclaim only if each one was superseded by or is contained in the tip; otherwise keep.\n'
-      head -n 10 "$TMP/rewritten" | while read -r rsha rsubj; do
-        printf 'unlanded %s (%s)\n' "$rsha" "$rsubj"
-        G log -n 1 --format='  subject: %s' "$rsha" 2>/dev/null
-        G diff --stat "$rsha" "$tip" 2>/dev/null | tail -n 6 | sed 's/^/  /'
-      done
+      {
+        printf '\nREWRITTEN HISTORY: the tip is on origin/%s (tip equals base tip: %s) but %s reflog commit(s) are not.\n' \
+          "$LANDING_BASE" "$([ "$tip" = "$(G rev-parse -q --verify "refs/remotes/origin/$LANDING_BASE^{commit}" 2>/dev/null)" ] && echo yes || echo no)" \
+          "$(wc -l < "$TMP/rewritten" | tr -d ' ')"
+        printf 'Answer keep or ask only: a reclaim verdict is ignored for rewritten history. Say whether each commit below is contained in the tip.\n'
+        head -n 10 "$TMP/rewritten" | while read -r rsha rsubj; do
+          printf 'unlanded %s (%s)\n' "$rsha" "$(printf '%s' "$rsubj" | cut -c1-80)"
+          G diff --stat "$rsha^!" 2>/dev/null | tail -n 8 | sed 's/^/  /'
+          G diff-tree -r --root --no-commit-id --name-only "$rsha" 2>/dev/null | head -n 8 | while IFS= read -r rp; do
+            if [ "$(G ls-tree "$rsha" -- "$rp" 2>/dev/null)" = "$(G ls-tree "$tip" -- "$rp" 2>/dev/null)" ]; then
+              printf '  tip same: %s\n' "$rp"
+            else
+              printf '  tip DIFFERS: %s\n' "$rp"
+            fi
+          done
+        done
+        [ "$(wc -l < "$TMP/rewritten" | tr -d ' ')" -le 10 ] || printf '(%s more unlanded commit(s) omitted)\n' "$(( $(wc -l < "$TMP/rewritten" | tr -d ' ') - 10 ))"
+      } | head -c 3000
     fi
     if [ "$kind" = worktree ]; then
       printf 'worktree_path: %s\n\nmatched_plans:\n' "$canon"
@@ -1117,7 +1147,7 @@ process_worktree() { # path branch flags
 
   if [ "$APPLY" -eq 0 ]; then
     if [ -s "$TMP/rewritten" ]; then
-      emit ask "$name" "branch $br tip is on origin/$LANDING_BASE but its reflog has $(wc -l < "$TMP/rewritten" | tr -d ' ') commit(s) not there (rewritten history); --apply asks the verification agent$refused"
+      emit ask "$name" "branch $br tip is on origin/$LANDING_BASE but its reflog has $(wc -l < "$TMP/rewritten" | tr -d ' ') commit(s) not there (rewritten history); owner confirmation needed$refused"
     else
       emit reclaimable "$name" "branch $br is merged and the worktree is clean$refused"
     fi
@@ -1125,6 +1155,14 @@ process_worktree() { # path branch flags
   fi
   if ! verify_with_agent worktree "$br" "$tip" "$canon" "$found" "$TMP/valid_dirs.$$"; then
     emit blocked "$name" "agent verification unavailable ($AGENT_VERDICT_REASON)"
+    return
+  fi
+  if [ "$AGENT_VERDICT_ACTION" = reclaim ] && [ -s "$TMP/rewritten" ]; then
+    emit ask "$name" "rewritten history ($(wc -l < "$TMP/rewritten" | tr -d ' ') reflog commit(s) not in origin/$LANDING_BASE) needs owner confirmation; agent($AGENT_VERDICT_TOOL) said reclaim: $AGENT_VERDICT_REASON"
+    return
+  fi
+  if [ "$AGENT_VERDICT_ACTION" = reclaim ] && [ -s "$TMP/rewritten" ]; then
+    emit ask "$br" "rewritten history ($(wc -l < "$TMP/rewritten" | tr -d ' ') reflog commit(s) not in origin/$LANDING_BASE) needs owner confirmation; agent($AGENT_VERDICT_TOOL) said reclaim: $AGENT_VERDICT_REASON"
     return
   fi
   case "$AGENT_VERDICT_ACTION" in
@@ -1176,7 +1214,7 @@ process_local_branch() { # branch
   classify "$br" "$br" "$tip" || return 0
   if [ "$APPLY" -eq 0 ]; then
     if [ -s "$TMP/rewritten" ]; then
-      emit ask "$br" "tip is on origin/$LANDING_BASE but its reflog has $(wc -l < "$TMP/rewritten" | tr -d ' ') commit(s) not there (rewritten history); --apply asks the verification agent"
+      emit ask "$br" "tip is on origin/$LANDING_BASE but its reflog has $(wc -l < "$TMP/rewritten" | tr -d ' ') commit(s) not there (rewritten history); owner confirmation needed"
     else
       emit reclaimable "$br" "local branch without a worktree is merged"
     fi
