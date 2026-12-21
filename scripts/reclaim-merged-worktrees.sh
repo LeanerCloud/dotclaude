@@ -302,7 +302,8 @@ content_in_tip() {
 direct_landed() {
   local br="$1" tip="$2" lb="$3" ref sha subj commits=0 prev_sha='' prev_subj='' prev_ok=0 ok
   ref="refs/remotes/origin/$lb"
-  : > "$TMP/rewritten"
+  REWRITE_FAIL=0
+  : > "$TMP/rewritten" || { REWRITE_FAIL=1; return 1; }
   G fetch -q origin "+refs/heads/$lb:$ref" 2>/dev/null || return 1
   DIRECT_BASE="$(G rev-parse -q --verify "$ref^{commit}" 2>/dev/null)" || return 1
   G merge-base --is-ancestor "$tip" "$DIRECT_BASE" 2>/dev/null || return 1
@@ -318,13 +319,13 @@ direct_landed() {
           if [ "$prev_ok" -eq 1 ] && [ "$(G rev-parse "$sha^@" 2>/dev/null)" = "$(G rev-parse "$prev_sha^@" 2>/dev/null)" ] \
             && content_in_tip "$sha" "$tip"; then ok=1; fi ;;
       esac
-      [ "$ok" -eq 1 ] || printf '%s %s\n' "$sha" "$subj" >> "$TMP/rewritten"
+      [ "$ok" -eq 1 ] || printf '%s %s\n' "$sha" "$subj" >> "$TMP/rewritten" || REWRITE_FAIL=1
     fi
     prev_sha="$sha"; prev_subj="$subj"; prev_ok="$ok"
   done <<EOF
 $(G reflog show --format='%H %gs' "refs/heads/$br" 2>/dev/null)
 EOF
-  [ "$commits" -eq 1 ]
+  [ "$REWRITE_FAIL" -eq 0 ] && [ "$commits" -eq 1 ]
 }
 
 # classify <name> <branch> <tip>: 0 when merged and safe, else emits skip/ask and returns 1.
@@ -335,6 +336,7 @@ classify() {
   local frem='' fork_why='' fork_other_base='' other_base='' fork_rows='' fork_hits='' fork_slug='' fs fo fb
   local same_nums='' fork_nums=''
   MATCH_OIDS=
+  REWRITE_FAIL=0
   : > "$TMP/rewritten"
   FORK_OIDS=
   FORK_REMOTE=
@@ -390,6 +392,10 @@ classify() {
       CLASSIFY_SUMMARY="direct-landed on origin/$lb ($DIRECT_BASE)"
       [ ! -s "$TMP/rewritten" ] || CLASSIFY_SUMMARY="$CLASSIFY_SUMMARY; REWRITTEN HISTORY: $(wc -l < "$TMP/rewritten" | tr -d ' ') reflog commit(s) not in origin/$lb"
       return 0
+    fi
+    if [ "$REWRITE_FAIL" -eq 1 ]; then
+      emit blocked "$name" "cannot record the rewritten-history check for $br (temp file write failed)"
+      return 1
     fi
     emit skip "$name" "no merged PR for $br"
     return 1
@@ -1122,7 +1128,12 @@ verify_with_agent() { # <kind> <br> <tip> <canon> <found> <valid_dirs>
 # reclaim verdict never deletes: emit ask and return 0 so the caller returns. Both process_* call it
 # right after verify_with_agent, before any deletion; delete_refs is only reachable past it.
 rewritten_veto() {
-  [ "$AGENT_VERDICT_ACTION" = reclaim ] && [ -s "$TMP/rewritten" ] || return 1
+  [ "$AGENT_VERDICT_ACTION" = reclaim ] || return 1
+  if [ ! -f "$TMP/rewritten" ] || [ ! -r "$TMP/rewritten" ]; then
+    emit ask "$1" "cannot read the rewritten-history record; owner confirmation needed"
+    return 0
+  fi
+  [ -s "$TMP/rewritten" ] || return 1
   emit ask "$1" "rewritten history ($(wc -l < "$TMP/rewritten" | tr -d ' ') reflog commit(s) not in origin/$LANDING_BASE) needs owner confirmation; agent($AGENT_VERDICT_TOOL) said reclaim: $AGENT_VERDICT_REASON"
 }
 
