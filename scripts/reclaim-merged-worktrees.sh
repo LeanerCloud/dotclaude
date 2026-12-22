@@ -95,11 +95,18 @@ canon_dir() { (cd "$1" 2>/dev/null && pwd -P); }
 # ---------------------------------------------------------------- repo and PR data
 
 setup_repo() {
-  local common url
+  local common url wt
   common="$(git -C "$REPO_ARG" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" ||
     die "$REPO_ARG is not a git repository"
-  [ "$(basename "$common")" = .git ] || die "$REPO_ARG has no main worktree (bare repo?)"
-  REPO_MAIN="$(dirname "$common")"
+  if [ "$(basename "$common")" = .git ]; then
+    REPO_MAIN="$(dirname "$common")"
+  else
+    # A submodule clone keeps its git dir under the superproject (.git/modules/<name>) and records
+    # its checkout as core.worktree, relative to that git dir; a bare repo has none.
+    wt="$(git --git-dir="$common" config --get core.worktree 2>/dev/null)" ||
+      die "$REPO_ARG has no main worktree (bare repo?)"
+    case "$wt" in /*) REPO_MAIN="$wt" ;; *) REPO_MAIN="$common/$wt" ;; esac
+  fi
   REPO_MAIN="$(canon_dir "$REPO_MAIN")" || die "cannot resolve the main worktree"
   url="$(git -C "$REPO_MAIN" config --get remote.origin.url)" || die "no origin remote"
   GH_REPO="$(printf '%s' "$url" | sed -E 's#^(https?://[^/]+/|ssh://[^/]+/|[^@/]+@[^:/]+:)##; s#\.git$##')"
@@ -302,11 +309,16 @@ content_in_tip() {
 # never report the branch as plainly reclaimable. A fast-forward of a fresh branch never counts.
 # Sets DIRECT_BASE to the landing branch tip.
 direct_landed() {
-  local br="$1" tip="$2" lb="$3" ref sha subj commits=0 prev_sha='' prev_subj='' prev_ok=0 ok
+  local br="$1" tip="$2" lb="$3" fstamp ref sha subj commits=0 prev_sha='' prev_subj='' prev_ok=0 ok
   ref="refs/remotes/origin/$lb"
   REWRITE_FAIL=0
   : > "$TMP/rewritten" || { REWRITE_FAIL=1; return 1; }
-  G fetch -q origin "+refs/heads/$lb:$ref" 2>/dev/null || return 1
+  # One fetch per landing branch per run; a failed fetch is not cached.
+  fstamp="$TMP/fetched.$(printf '%s' "$lb" | cksum | cut -d' ' -f1)"
+  if [ ! -f "$fstamp" ]; then
+    G fetch -q origin "+refs/heads/$lb:$ref" 2>/dev/null || return 1
+    : > "$fstamp"
+  fi
   DIRECT_BASE="$(G rev-parse -q --verify "$ref^{commit}" 2>/dev/null)" || return 1
   G merge-base --is-ancestor "$tip" "$DIRECT_BASE" 2>/dev/null || return 1
   while read -r sha subj; do
@@ -351,8 +363,9 @@ classify() {
     emit skip "$name" "branch $br has an open PR or is protected"
     return 1
   fi
+  # Only this branch's rows: looping over every merged PR per branch was the dominant dry-run cost.
+  awk -F'\t' -v b="$br" '$1 "" == b' "$TMP/merged.tsv" > "$TMP/cls_rows" || { emit blocked "$name" "cannot filter merged PRs"; return 1; }
   while IFS="$(printf '\t')" read -r head oid base num cross fowner fname; do
-    [ "$head" = "$br" ] || continue
     any=1
     if [ "$cross" != false ]; then
       [ "$ALLOW_FORK" -eq 1 ] || continue
@@ -387,7 +400,7 @@ classify() {
       same_nums="${same_nums:+$same_nums }#$num"
       if [ "$base" = "$lb" ] || [ "$base" = "$DEFAULT_BRANCH" ]; then base_ok=1; else other_base="$base"; fi
     fi
-  done < "$TMP/merged.tsv"
+  done < "$TMP/cls_rows"
   if [ "$any" -eq 0 ]; then
     if direct_landed "$br" "$tip" "$lb"; then
       MATCH_OIDS=" $DIRECT_BASE"
@@ -1358,7 +1371,7 @@ else
     [ -n "$br" ] || continue
     grep -Fxq -- "$br" "$TMP/wt_branches" && continue
     is_protected "$br" && continue
-    awk -F'\t' -v b="$br" '$1 == b { f = 1 } END { exit !f }' "$TMP/merged.tsv" || continue
+    awk -F'\t' -v b="$br" '$1 "" == b { f = 1 } END { exit !f }' "$TMP/merged.tsv" || continue
     ( process_local_branch "$br" ) || emit blocked "$br" "internal error while processing"
   done < "$TMP/locals"
 fi

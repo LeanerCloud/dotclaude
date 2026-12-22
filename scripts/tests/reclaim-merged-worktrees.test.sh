@@ -221,7 +221,7 @@ run_s() { # args...
   OUT="$C/out.txt"
   env -u ANTHROPIC_API_KEY PATH="${EXTRA_PATH:+$EXTRA_PATH:}$ROOT/bin:$PATH" FAKE_GH_DIR="$C/gh" \
     FAKE_AGENT_DIR="$C/agent" RECLAIM_PLANS_GLOB="$C/plans/*.md" \
-    HOME="$C/home" TMPDIR="$C/tmp" /bin/bash "$SCRIPT" --repo "$C/main" "$@" > "$OUT" 2>&1
+    HOME="$C/home" TMPDIR="$C/tmp" /bin/bash "$SCRIPT" --repo "${RUN_REPO:-$C/main}" "$@" > "$OUT" 2>&1
   RC=$?
 }
 
@@ -1145,6 +1145,31 @@ c52_refused_path_branch_match_is_exact() {
 land_direct() { # name: fast-forward origin main to the branch tip, as a direct-commit landing
   git -C "$C/wt/$1" push -q origin "HEAD:main"
 }
+c92_submodule_clone_repo_is_handled() {
+  mkenv c92
+  git init -q -b main "$C/super"
+  git -C "$C/super" -c protocol.file.allow=always submodule add -q "$C/origin.git" sub 2>/dev/null
+  S="$C/super/sub"
+  git -C "$S" remote set-url origin https://github.com/test/repo.git
+  git -C "$S" config "url.$C/origin.git.insteadOf" https://github.com/test/repo.git
+  git -C "$S" worktree add -q "$C/wt/a" -b b-a origin/main
+  echo a > "$C/wt/a/a.txt"; git -C "$C/wt/a" add a.txt; git -C "$C/wt/a" commit -q -m "work a"
+  git -C "$C/wt/a" push -q origin b-a
+  add_merged b-a "$(git -C "$S" rev-parse refs/heads/b-a)"
+  RUN_REPO="$S" run_s
+  a_rc 0; a_no_out 'no main worktree'; a_out '^reclaimable a '
+  RUN_REPO="$S" run_s --apply
+  a_out '^reclaimed a '; a_wt a absent
+  unset RUN_REPO
+}
+c93_numeric_looking_branch_names_do_not_match_other_prs() {
+  mkenv c93; mkwt a
+  git -C "$C/main" branch -m b-a 2.10
+  git -C "$C/wt/a" push -q origin 2.10
+  add_merged 2.1 "$(git -C "$C/main" rev-parse refs/heads/2.10)"
+  run_s
+  a_out '^skip a .*no merged PR'; a_no_out '^reclaimable '
+}
 c53_direct_commit_landing_reclaimed() {
   mkenv c53; mkwt a; land_direct a
   run_s
@@ -1700,7 +1725,7 @@ a15_local_branch_veto_and_invalid_env_aborts() {
   a_out '^abort: RECLAIM_VERIFY_TIMEOUT'
 }
 
-CASES="c01_merged_clean c02_squash_tip_not_in_main c02b_tip_behind_merged_head c03_dirty c04_ignored_env
+CASES="c92_submodule_clone_repo_is_handled c93_numeric_looking_branch_names_do_not_match_other_prs c01_merged_clean c02_squash_tip_not_in_main c02b_tip_behind_merged_head c03_dirty c04_ignored_env
 c04b_nested_build_output_allowed_nested_env_blocked c04e_node_modules_fixtures_and_more_secret_names c03b_local_branch_moves_before_delete c03c_branch_held_by_second_worktree c04c_tracked_build_dir_and_secret_names_blocked c04d_tracked_build_dir_with_ignored_output_blocked c04f_spaced_path_secret_blocked c04g_spaced_path_secret_names_blocked c04h_non_ascii_path_secret_blocked c04i_spaced_build_dir_harmless_output_reclaimed c04j_tab_and_newline_paths_no_misparse c04k_ignored_links_into_build_dirs c04l_ignored_link_secret_name c04m_link_to_root_blocked c05_plan_symlink_only c05b_plan_md_not_a_plan_symlink c06_extra_commits c07_fork_pr_same_name
 c08_remote_ahead c08b_remote_moves_before_push c09_open_pr_head c10_stacked_open_base c11_live_cwd_prefix_and_symlink c12_plan_liveness
 c13_build_dirs_report_refusals c13b_build_dirs_apply c13c_build_dir_outside_allowed_roots c13d_build_dir_canonical_git_and_cwd c14_gh_failure_aborts c15_submodule_refused_and_c17_isolation
