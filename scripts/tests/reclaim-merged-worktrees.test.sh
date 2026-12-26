@@ -1183,6 +1183,19 @@ c94_submodule_verifier_can_read_the_git_dir() {
   grep -q "^git_dir: $gd\$" "$C/agent/claude.prompt" || bad "prompt does not name the git common dir"
   unset RUN_REPO
 }
+c95_full_scan_holds_a_long_merged_history_and_fails_closed_at_the_limit() {
+  mkenv c95; merged_wt a
+  jq -n '[range(2999) | {number: (. + 100), headRefName: "x\(.)", headRefOid: "0", baseRefName: "main", isCrossRepository: false}]' > "$C/gh/m.tmp"
+  jq -s 'add' "$C/gh/m.tmp" "$C/gh/merged.json" > "$C/gh/merged2.json" && mv "$C/gh/merged2.json" "$C/gh/merged.json"
+  run_s --apply
+  a_rc 0; a_no_out 'equal to the limit'; a_out '^reclaimed a '; a_wt a absent
+}
+c95b_full_scan_aborts_when_the_merged_list_reaches_the_limit() {
+  mkenv c95b; merged_wt a
+  jq -n '[range(20000) | {number: (. + 100), headRefName: "x\(.)", headRefOid: "0", baseRefName: "main", isCrossRepository: false}]' > "$C/gh/merged.json"
+  run_s --apply
+  a_rc_nonzero; a_out 'equal to the limit'; a_wt a present
+}
 c93_numeric_looking_branch_names_do_not_match_other_prs() {
   mkenv c93; mkwt a
   git -C "$C/main" branch -m b-a 2.10
@@ -1746,7 +1759,7 @@ a15_local_branch_veto_and_invalid_env_aborts() {
   a_out '^abort: RECLAIM_VERIFY_TIMEOUT'
 }
 
-CASES="c92_submodule_clone_repo_is_handled c94_submodule_verifier_can_read_the_git_dir c93_numeric_looking_branch_names_do_not_match_other_prs c01_merged_clean c02_squash_tip_not_in_main c02b_tip_behind_merged_head c03_dirty c04_ignored_env
+CASES="c92_submodule_clone_repo_is_handled c94_submodule_verifier_can_read_the_git_dir c95_full_scan_holds_a_long_merged_history_and_fails_closed_at_the_limit c95b_full_scan_aborts_when_the_merged_list_reaches_the_limit c93_numeric_looking_branch_names_do_not_match_other_prs c01_merged_clean c02_squash_tip_not_in_main c02b_tip_behind_merged_head c03_dirty c04_ignored_env
 c04b_nested_build_output_allowed_nested_env_blocked c04e_node_modules_fixtures_and_more_secret_names c03b_local_branch_moves_before_delete c03c_branch_held_by_second_worktree c04c_tracked_build_dir_and_secret_names_blocked c04d_tracked_build_dir_with_ignored_output_blocked c04f_spaced_path_secret_blocked c04g_spaced_path_secret_names_blocked c04h_non_ascii_path_secret_blocked c04i_spaced_build_dir_harmless_output_reclaimed c04j_tab_and_newline_paths_no_misparse c04k_ignored_links_into_build_dirs c04l_ignored_link_secret_name c04m_link_to_root_blocked c05_plan_symlink_only c05b_plan_md_not_a_plan_symlink c06_extra_commits c07_fork_pr_same_name
 c08_remote_ahead c08b_remote_moves_before_push c09_open_pr_head c10_stacked_open_base c11_live_cwd_prefix_and_symlink c12_plan_liveness
 c13_build_dirs_report_refusals c13b_build_dirs_apply c13c_build_dir_outside_allowed_roots c13d_build_dir_canonical_git_and_cwd c14_gh_failure_aborts c15_submodule_refused_and_c17_isolation

@@ -40,7 +40,8 @@ AGENT_PREF="${RECLAIM_AGENT:-auto}"
 VERIFY_TIMEOUT="${RECLAIM_VERIFY_TIMEOUT:-120}"
 PRECHECK_TIMEOUT=15
 VERIFY_SCHEMA='{"type":"object","properties":{"action":{"type":"string","enum":["reclaim","keep","ask"]},"reason":{"type":"string"}},"required":["action","reason"],"additionalProperties":false}'
-PR_MERGED_LIMIT=3000
+# gh pages 100 at a time; a list that reaches the limit is truncated and aborts the scan.
+PR_MERGED_LIMIT=20000
 PR_OPEN_LIMIT=1000
 DECLARED_FILE=.reclaim-build-outputs
 IGNORE_ALLOW=" node_modules target dist build .terraform __pycache__ coverage .next test-results playwright-report "
