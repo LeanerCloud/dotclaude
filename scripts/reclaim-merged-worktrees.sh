@@ -34,6 +34,7 @@ APPLY=0
 ALLOW_FORK=0
 REPO_ARG=.
 ONLY_BRANCH=
+GIT_DIR_EXTRA=
 PLANS_GLOB="${RECLAIM_PLANS_GLOB:-$HOME/.claude/projects/*/plans/*.md}"
 AGENT_PREF="${RECLAIM_AGENT:-auto}"
 VERIFY_TIMEOUT="${RECLAIM_VERIFY_TIMEOUT:-120}"
@@ -108,6 +109,9 @@ setup_repo() {
     case "$wt" in /*) REPO_MAIN="$wt" ;; *) REPO_MAIN="$common/$wt" ;; esac
   fi
   REPO_MAIN="$(canon_dir "$REPO_MAIN")" || die "cannot resolve the main worktree"
+  # A submodule clone's git dir lives outside its checkout; the verifier must be able to read it.
+  GIT_DIR_EXTRA="$(canon_dir "$common")" || die "cannot resolve the git common dir"
+  case "$GIT_DIR_EXTRA/" in "$REPO_MAIN"/*) GIT_DIR_EXTRA= ;; esac
   url="$(git -C "$REPO_MAIN" config --get remote.origin.url)" || die "no origin remote"
   GH_REPO="$(printf '%s' "$url" | sed -E 's#^(https?://[^/]+/|ssh://[^/]+/|[^@/]+@[^:/]+:)##; s#\.git$##')"
   case "$GH_REPO" in
@@ -988,6 +992,7 @@ build_verify_prompt() { # <out_file> <kind> <br> <tip> <canon> <found> <valid_di
   {
     printf 'kind: %s\nrepo: %s\nbranch: %s\ntip: %s\nlanding_base: %s\nclassification: %s\n' \
       "$kind" "$REPO_MAIN" "$br" "$tip" "$LANDING_BASE" "$CLASSIFY_SUMMARY"
+    [ -z "$GIT_DIR_EXTRA" ] || printf 'git_dir: %s\n' "$GIT_DIR_EXTRA"
     if [ -s "$TMP/rewritten" ]; then
       {
         printf '\nREWRITTEN HISTORY: the tip is on origin/%s (tip equals base tip: %s) but %s reflog commit(s) are not.\n' \
@@ -1065,6 +1070,7 @@ invoke_claude() { # <prompt_file> <canon>
     --permission-prompts none --tools "Read,Glob,Grep" --effort low --model sonnet
     --output-format json --json-schema "$VERIFY_SCHEMA" --add-dir "$REPO_MAIN")
   [ -z "$canon" ] || cmd+=(--add-dir "$canon")
+  [ -z "$GIT_DIR_EXTRA" ] || cmd+=(--add-dir "$GIT_DIR_EXTRA")
   run_with_timeout "$VERIFY_TIMEOUT" "$out_f" "$err_f" "$prompt_f" "${cmd[@]}"
   rc=$?
   if [ "$rc" -eq 0 ] && parse_verdict claude "$out_f"; then return 0; fi
@@ -1094,6 +1100,7 @@ invoke_agy() { # <prompt_file> <canon>
   local -a cmd=(agy --mode plan --sandbox --output-format json
     --print-timeout "${VERIFY_TIMEOUT}s" --json-schema "$VERIFY_SCHEMA" --add-dir "$REPO_MAIN")
   [ -z "$canon" ] || cmd+=(--add-dir "$canon")
+  [ -z "$GIT_DIR_EXTRA" ] || cmd+=(--add-dir "$GIT_DIR_EXTRA")
   if [ -n "$model" ]; then cmd+=(--model "$model"); else cmd+=(--effort low); fi
   cmd+=(-p "$prompt_text")
   run_with_timeout "$VERIFY_TIMEOUT" "$out_f" "$err_f" /dev/null "${cmd[@]}"

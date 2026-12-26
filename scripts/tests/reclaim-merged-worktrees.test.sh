@@ -1162,6 +1162,27 @@ c92_submodule_clone_repo_is_handled() {
   a_out '^reclaimed a '; a_wt a absent
   unset RUN_REPO
 }
+c94_submodule_verifier_can_read_the_git_dir() {
+  mkenv c94
+  git init -q -b main "$C/super"
+  git -C "$C/super" -c protocol.file.allow=always submodule add -q "$C/origin.git" sub 2>/dev/null
+  S="$C/super/sub"
+  git -C "$S" remote set-url origin https://github.com/test/repo.git
+  git -C "$S" config "url.$C/origin.git.insteadOf" https://github.com/test/repo.git
+  git -C "$S" worktree add -q "$C/wt/a" -b b-a origin/main
+  echo a > "$C/wt/a/a.txt"; git -C "$C/wt/a" add a.txt; git -C "$C/wt/a" commit -q -m "work a"
+  git -C "$C/wt/a" push -q origin b-a
+  git -C "$S" branch -q b-local origin/main
+  git -C "$S" push -q origin b-local
+  add_merged b-a "$(git -C "$S" rev-parse refs/heads/b-a)"
+  add_merged b-local "$(git -C "$S" rev-parse refs/heads/b-local)"
+  gd="$(cd "$(git -C "$C/wt/a" rev-parse --git-common-dir)" && pwd -P)"
+  RUN_REPO="$S" run_s --apply
+  a_out '^reclaimed a '
+  [ "$(grep -c -- "--add-dir $gd" "$C/agent/calls.log")" -ge 2 ] || bad "claude was not given the git common dir for both the worktree and the local branch"
+  grep -q "^git_dir: $gd\$" "$C/agent/claude.prompt" || bad "prompt does not name the git common dir"
+  unset RUN_REPO
+}
 c93_numeric_looking_branch_names_do_not_match_other_prs() {
   mkenv c93; mkwt a
   git -C "$C/main" branch -m b-a 2.10
@@ -1725,7 +1746,7 @@ a15_local_branch_veto_and_invalid_env_aborts() {
   a_out '^abort: RECLAIM_VERIFY_TIMEOUT'
 }
 
-CASES="c92_submodule_clone_repo_is_handled c93_numeric_looking_branch_names_do_not_match_other_prs c01_merged_clean c02_squash_tip_not_in_main c02b_tip_behind_merged_head c03_dirty c04_ignored_env
+CASES="c92_submodule_clone_repo_is_handled c94_submodule_verifier_can_read_the_git_dir c93_numeric_looking_branch_names_do_not_match_other_prs c01_merged_clean c02_squash_tip_not_in_main c02b_tip_behind_merged_head c03_dirty c04_ignored_env
 c04b_nested_build_output_allowed_nested_env_blocked c04e_node_modules_fixtures_and_more_secret_names c03b_local_branch_moves_before_delete c03c_branch_held_by_second_worktree c04c_tracked_build_dir_and_secret_names_blocked c04d_tracked_build_dir_with_ignored_output_blocked c04f_spaced_path_secret_blocked c04g_spaced_path_secret_names_blocked c04h_non_ascii_path_secret_blocked c04i_spaced_build_dir_harmless_output_reclaimed c04j_tab_and_newline_paths_no_misparse c04k_ignored_links_into_build_dirs c04l_ignored_link_secret_name c04m_link_to_root_blocked c05_plan_symlink_only c05b_plan_md_not_a_plan_symlink c06_extra_commits c07_fork_pr_same_name
 c08_remote_ahead c08b_remote_moves_before_push c09_open_pr_head c10_stacked_open_base c11_live_cwd_prefix_and_symlink c12_plan_liveness
 c13_build_dirs_report_refusals c13b_build_dirs_apply c13c_build_dir_outside_allowed_roots c13d_build_dir_canonical_git_and_cwd c14_gh_failure_aborts c15_submodule_refused_and_c17_isolation
